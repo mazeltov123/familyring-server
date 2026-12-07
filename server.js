@@ -12,13 +12,37 @@ app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 app.use(cors());
 
+const APP_TOKEN = process.env.APP_TOKEN || '';
+// ── ACCESS CONTROL ──────────────────────────────────────────────────────
+// Telnyx webhooks, public audio files and the app shell stay open. Everything
+// else under /api needs the APP_TOKEN (header x-app-token or ?t=).
+function tokenOk(req){
+  if(!APP_TOKEN) return true;
+  const t = req.get('x-app-token') || req.query.t || '';
+  return t === APP_TOKEN;
+}
+app.use('/api', (req,res,next)=>{
+  if(req.method==='GET' && /^\/audio\/[^/]+$/.test(req.path)) return next(); // Telnyx fetches these
+  if(req.method==='OPTIONS') return next();
+  if(tokenOk(req)) return next();
+  res.status(401).json({error:'unauthorized'});
+});
+if(!APP_TOKEN) console.warn('⚠️  APP_TOKEN is not set - your API is open to anyone with the URL!');
+
+
 const TELNYX_API_KEY = process.env.TELNYX_API_KEY || '';
 const TELNYX_FROM    = normalizePhone(process.env.TELNYX_FROM_NUMBER || '');
 const TELNYX_CONN_ID = process.env.TELNYX_CONNECTION_ID || '';
 const SERVER_URL     = (process.env.SERVER_URL || '').replace(/\/$/, '');
 
 // Persist data to file so it survives server restarts within a session
-const DATA_FILE = '/tmp/familyring_data.json';
+const fs   = require('fs');
+const path = require('path');
+// Put DATA_DIR on a persistent volume (Railway: mount a Volume at /data).
+const DATA_DIR  = process.env.DATA_DIR || (fs.existsSync('/data') ? '/data' : path.join(__dirname, 'data'));
+fs.mkdirSync(path.join(DATA_DIR, 'state'), { recursive: true });
+const DATA_FILE = path.join(DATA_DIR, 'familyring_data.json');
+console.log('DATA_DIR =', DATA_DIR);
 
 function loadData() {
   try {
@@ -40,6 +64,9 @@ function saveData() {
       scheduled: DATA.scheduled.filter(s=>s.status==='pending'),
       inboundSms: DATA.inboundSms.slice(-200),
       tasks: DATA.tasks,
+      broadcasts: DATA.broadcasts.slice(-300),
+      callLog: DATA.callLog.slice(-2000),
+      voicemails: DATA.voicemails,
     }));
   } catch(e) { console.error('Save data error:', e.message); }
 }
@@ -49,11 +76,12 @@ const DATA = {
   contacts:    _saved?.contacts    || [],
   audioLib:    _saved?.audioLib    || [],
   ivrSettings: _saved?.ivrSettings || { greetingId: null, line2Id: null, press3Id: null, broadcastPin: process.env.BROADCAST_PIN || '1234' },
-  broadcasts:  [],
-  callLog:     [],
-  voicemails:  [],
-  inboundSms:  [],
+  broadcasts:  _saved?.broadcasts  || [],
+  callLog:     _saved?.callLog     || [],
+  voicemails:  _saved?.voicemails  || [],
+  inboundSms:  _saved?.inboundSms  || [],
   scheduled:   _saved?.scheduled   || [],
+  tasks:       _saved?.tasks       || [],
 };
 // Ensure PIN from env takes precedence if set
 if (process.env.BROADCAST_PIN) DATA.ivrSettings.broadcastPin = process.env.BROADCAST_PIN;
@@ -672,6 +700,43 @@ function startScheduler() {
   console.log('⏰ Scheduler running (every 60s)');
 }
 
+
+// ── APP STATE SYNC (so phone + PC share the same data) ──────────────────
+// The web app keeps its data in the browser. These endpoints mirror each
+// storage key to the server so every device sees the same contacts, audio
+// library, groups, schedules, history, etc.
+const STATE_DIR = path.join(DATA_DIR, 'state');
+const STATE_KEY_RE = /^[a-z0-9_]{1,60}$/i;
+const STATE_META = {};   // key -> updatedAt (ms)
+try {
+  for (const f of fs.readdirSync(STATE_DIR)) {
+    if (f.endsWith('.json')) STATE_META[f.slice(0,-5)] = fs.statSync(path.join(STATE_DIR,f)).mtimeMs;
+  }
+} catch(e) {}
+
+app.get('/api/state/meta', (req,res) => res.json(STATE_META));
+
+app.get('/api/state', (req,res) => {
+  const out = {};
+  for (const k of Object.keys(STATE_META)) {
+    try { out[k] = { v: fs.readFileSync(path.join(STATE_DIR,k+'.json'),'utf8'), t: STATE_META[k] }; } catch(e) {}
+  }
+  res.json(out);
+});
+
+app.put('/api/state/:key', (req,res) => {
+  const k = req.params.key;
+  if (!STATE_KEY_RE.test(k)) return res.status(400).json({error:'bad key'});
+  if (typeof req.body?.v !== 'string') return res.status(400).json({error:'v (string) required'});
+  const file = path.join(STATE_DIR, k+'.json');
+  try {
+    fs.writeFileSync(file+'.tmp', req.body.v);
+    fs.renameSync(file+'.tmp', file);
+    STATE_META[k] = Date.now();
+    res.json({ok:true, t:STATE_META[k]});
+  } catch(e) { res.status(500).json({error:e.message}); }
+});
+
 // PWA Manifest
 app.get('/manifest.json', (req, res) => {
   res.json({
@@ -679,6 +744,7 @@ app.get('/manifest.json', (req, res) => {
     short_name: 'FamilyRing',
     description: 'Family broadcast calling system',
     start_url: '/app',
+    scope: '/',
     display: 'standalone',
     background_color: '#f6f1eb',
     theme_color: '#2a2420',
@@ -698,6 +764,8 @@ function generateIconPng(size) {
   return null; // fallback to SVG-based approach below
 }
 
+app.use(express.static(path.join(__dirname,'public'),{index:false,maxAge:'1d',
+  setHeaders:(res,f)=>{ if(f.endsWith('index.html')) res.setHeader('Cache-Control','no-store'); }}));
 app.get('/icon-:size.png', (req, res) => {
   const size = parseInt(req.params.size) || 192;
   // Serve an SVG as PNG fallback (browsers accept this for PWA icons)
@@ -725,6 +793,11 @@ self.addEventListener('activate', e => clients.claim());
 // Serve the FamilyRing web app
 let APP_HTML = null;
 app.get('/app', (req, res) => {
+  const f = path.join(__dirname,'public','index.html');
+  if (fs.existsSync(f)) {  // file on disk always wins (survives restarts)
+    res.setHeader('Cache-Control','no-store');
+    return res.sendFile(f);
+  }
   if (APP_HTML) {
     res.type('text/html');
     res.send(APP_HTML);
@@ -762,7 +835,7 @@ app.post('/api/sync/ivr',(req,res)=>{
   if(enabled!==undefined)DATA.ivrSettings.enabled=enabled;
   if(req.body.callsPerMinute!==undefined)DATA.ivrSettings.callsPerMinute=parseInt(req.body.callsPerMinute)||12;
   if(req.body.press3Id!==undefined)DATA.ivrSettings.press3Id=req.body.press3Id;
-  if(greedingId!==undefined)DATA.ivrSettings.greetingId=greetingId;
+  if(greetingId!==undefined)DATA.ivrSettings.greetingId=greetingId;
   if(line2Id!==undefined)DATA.ivrSettings.line2Id=line2Id;
   saveData();res.json({ok:true});});
 
@@ -1064,11 +1137,11 @@ app.post('/api/schedule',(req,res)=>{
 app.delete('/api/schedule/:id',(req,res)=>{
   const s=DATA.scheduled.find(x=>x.id===req.params.id);
   if(!s)return res.status(404).json({error:'Not found'});
-  s.status='cancelled';res.json({ok:true});});
+  s.status='cancelled';saveData();res.json({ok:true});});
 
 app.get('/api/scheduled',(req,res)=>res.json(DATA.scheduled));
 app.get('/api/voicemails',(req,res)=>res.json(DATA.voicemails));
-app.delete('/api/voicemails/:id',(req,res)=>{DATA.voicemails=DATA.voicemails.filter(v=>v.id!==req.params.id);res.json({ok:true});});
+app.delete('/api/voicemails/:id',(req,res)=>{DATA.voicemails=DATA.voicemails.filter(v=>v.id!==req.params.id);saveData();res.json({ok:true});});
 app.get('/api/calllog',(req,res)=>res.json(DATA.callLog.slice(-200).reverse()));
 app.get('/api/broadcasts/:id/calllog',(req,res)=>{
   const br = DATA.broadcasts.find(b => b.id === req.params.id);

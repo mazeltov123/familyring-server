@@ -1,128 +1,41 @@
-# FamilyRing Cloud Server — Setup Guide
+# FamilyRing – phone + PC on the same data
 
-## What this does
-This server runs 24/7 on the cloud (free) and handles:
-- ✅ **Incoming calls** — plays greeting, detects key presses
-- ✅ **Press 1** — plays past broadcasts automatically
-- ✅ **Press 2** — plays info message + records voicemail
-- ✅ **Press 3 + PIN** — caller records message, approves it, broadcasts to everyone
-- ✅ **Outbound broadcasts** — calls all contacts and plays audio, no computer needed
+Your data now lives on the server, and every device that opens `https://YOUR-SERVER/app`
+shows the same contacts, groups, audio library, schedules, history, etc.
 
----
+## 1. Update the server (Railway), once
+1. Replace `server.js` with the new one and add the `public/` folder (it contains `index.html`,
+   which is your `family-caller.html`, plus the app icons). Keep your existing `package.json`
+   (same dependencies: express, cors, dotenv).
+2. In Railway add a **Volume** and mount it at `/data`. (Without it, data is lost on every redeploy.)
+3. In Railway → Variables add `APP_TOKEN` = a long secret code you invent. Keep your existing
+   `TELNYX_*`, `SERVER_URL`, `BROADCAST_PIN`.
+4. Deploy. Check `https://YOUR-SERVER/` shows the status JSON.
 
-## Step 1 — Deploy to Railway.app (free)
+## 2. Move your existing PC data to the server, once
+1. Start your PC as usual (`START-FamilyRing.bat`, open http://localhost:8181/family-caller.html).
+   Use `family-caller.html` from this package so the button exists.
+2. Click **☁️ Sync to Cloud** → enter the server URL and your access code →
+   **⬆ Upload all data from this device**.
 
-1. Go to **[railway.app](https://railway.app)** → Sign up free with GitHub
-2. Click **"New Project"** → **"Deploy from GitHub repo"**
-3. Upload this folder to a GitHub repo first:
-   - Go to **[github.com](https://github.com)** → New repository → name it `familyring-server`
-   - Upload all files from this folder
-4. Connect Railway to your GitHub repo
-5. Railway will auto-deploy
+## 3. Use it on Android
+1. Chrome → `https://YOUR-SERVER/app` → enter the access code (asked once).
+2. Chrome menu ⋮ → **Add to Home screen / Install app**. It now opens like a normal app.
+3. Enter your Telnyx SIP username/password once on the phone (tick *Remember me*).
+   Credentials are deliberately NOT synced to the server.
+4. Allow the microphone when asked.
 
----
+From now on use `/app` on the PC too; the .bat launcher isn't needed.
+Changes made on one device appear on the others within ~45 s or when you reopen the app
+(it never refreshes in the middle of a call).
 
-## Step 2 — Set Environment Variables in Railway
+## Good to know
+- Broadcasts, SMS, task reminders and the call-in menu run on the server, so they work with the phone closed.
+- Receiving/placing calls inside the app (WebRTC) only works while the app is open on screen; Android can't ring a closed web app.
+- If two devices edit the same thing at the same moment, the last save wins.
 
-In Railway → your project → **Variables**, add:
-
-| Variable | Value |
-|----------|-------|
-| `TELNYX_API_KEY` | Your key from portal.telnyx.com → API Keys |
-| `TELNYX_FROM_NUMBER` | Your Telnyx number e.g. `+17185551234` |
-| `TELNYX_CONNECTION_ID` | Your SIP connection ID from Telnyx portal |
-| `SERVER_URL` | Your Railway app URL e.g. `https://familyring-production.up.railway.app` |
-| `BROADCAST_PIN` | Your secret PIN e.g. `5678` |
-
----
-
-## Step 3 — Connect Telnyx to your server
-
-1. Go to **[portal.telnyx.com](https://portal.telnyx.com)**
-2. Go to **Numbers** → click your phone number
-3. Set **Voice** handler to **TeXML**
-4. Set the **TeXML URL** to: `https://your-app.railway.app/ivr/incoming`
-5. Save
-
-That's it! Now when anyone calls your Telnyx number, the server handles it automatically.
-
----
-
-## Step 4 — Sync your contacts from FamilyRing browser app
-
-In the FamilyRing browser app, open the **Debug panel** and run:
-
-```javascript
-// Sync contacts to cloud server
-fetch('https://your-app.railway.app/api/sync/contacts', {
-  method: 'POST',
-  headers: {'Content-Type': 'application/json'},
-  body: JSON.stringify({ contacts: contacts })
-}).then(r => r.json()).then(console.log);
-```
-
-Or use the **⬆ Sync to Cloud** button (will be added to FamilyRing).
-
----
-
-## Step 5 — Upload your greeting and audio files
-
-For the IVR greeting, the server needs a **public URL** to your MP3.
-Upload your greeting MP3 to the server:
-
-```
-POST https://your-app.railway.app/api/audio/upload
-Body: { "name": "Greeting", "data": "data:audio/mpeg;base64,...", "type": "audio/mpeg" }
-```
-
-Then sync IVR settings:
-```
-POST https://your-app.railway.app/api/sync/ivr
-Body: { "greetingUrl": "https://your-app.railway.app/api/audio/YOUR_AUDIO_ID", "broadcastPin": "1234" }
-```
-
----
-
-## API Reference
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/` | GET | Server status |
-| `/ivr/incoming` | POST | Telnyx webhook — incoming call |
-| `/api/data` | GET | Get all data |
-| `/api/sync/contacts` | POST | Sync contacts from browser app |
-| `/api/sync/ivr` | POST | Update IVR settings |
-| `/api/audio/upload` | POST | Upload audio file |
-| `/api/audio/:id` | GET | Serve audio file (public URL for Telnyx) |
-| `/api/broadcast` | POST | Trigger outbound broadcast |
-| `/api/voicemails` | GET | List voicemails |
-| `/api/calllog` | GET | Call history |
-| `/api/broadcasts` | GET | Broadcast history |
-
----
-
-## How the IVR flow works
-
-```
-Caller dials your number
-        ↓
-[Telnyx] → POST /ivr/incoming
-        ↓
-Plays greeting MP3
-        ↓
-"Press 1 for broadcasts, Press 2 for voicemail, Press 3 to record"
-        ↓
-[Caller presses key] → POST /ivr/menu?Digits=1
-        ↓
-Press 1 → Plays latest broadcast MP3
-Press 2 → Records voicemail → saves to server
-Press 3 → Asks for PIN → Records message → Plays back
-        → Press 1 to approve → Calls all contacts automatically
-        → Press 2 to re-record
-```
-
----
-
-## Need help?
-- Railway docs: https://docs.railway.app
-- Telnyx TeXML docs: https://developers.telnyx.com/docs/voice/programmable-voice/texml
+## Fixes included in server.js
+- Data was stored in `/tmp` (wiped on redeploy) → now `DATA_DIR`/volume.
+- Task reminders, broadcast history, call log and voicemails weren't restored after a restart → now persisted.
+- `/api/sync/ivr` crashed on a typo (`greedingId`) → fixed.
+- All `/api` routes now require `APP_TOKEN` (Telnyx webhooks and audio files stay public).
