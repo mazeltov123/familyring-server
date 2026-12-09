@@ -83,6 +83,9 @@ const DATA = {
   scheduled:   _saved?.scheduled   || [],
   tasks:       _saved?.tasks       || [],
 };
+// Rebuild public audio links from the current SERVER_URL (stored links go stale if the address changes)
+if (SERVER_URL) DATA.audioLib.forEach(a => { a.publicUrl = `${SERVER_URL}/api/audio/${a.id}`; });
+
 // Ensure PIN from env takes precedence if set
 if (process.env.BROADCAST_PIN) DATA.ivrSettings.broadcastPin = process.env.BROADCAST_PIN;
 
