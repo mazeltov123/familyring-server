@@ -4025,7 +4025,7 @@ async function sendSmsViaCloud(recips, message, cloudUrl){
   }
 }
 
-async function sendBroadcastViaCloud(audio, recips, cloudUrl){
+async function sendBroadcastViaCloud(audio, recips, cloudUrl, _retried){
   showToast('☁️ Sending broadcast via cloud server…',4000);
   appendDebug('☁️ Cloud broadcast: "'+audio.name+'" → '+recips.length+' contacts');
   try{
@@ -4064,6 +4064,13 @@ async function sendBroadcastViaCloud(audio, recips, cloudUrl){
       body:JSON.stringify({audioId,contactIds,rsvp:rsvpOptions?{options:rsvpOptions}:null,callsPerMinute:parseInt(document.getElementById('bcastCallsPerMin')?.value)||12})
     });
     const d2=await r2.json();
+    // cached server copy of the audio is gone (server data was reset) → re-upload once and retry
+    if(!d2.ok&&!_retried&&/audio not found/i.test(JSON.stringify(d2))){
+      appendDebug('♻️ Server lost the audio — uploading it again…');
+      const fresh={...audio};delete fresh.serverId;delete fresh.publicUrl;
+      saveAudioLib(getAudioLib().map(a=>a.id===audio.id?(()=>{const n={...a};delete n.serverId;delete n.publicUrl;return n;})():a));
+      return await sendBroadcastViaCloud(fresh,recips,cloudUrl,true);
+    }
     if(d2.ok){
       showToast('✅ Cloud broadcast started! Calling '+d2.contacts+' contacts.',5000);
       appendDebug('✅ Cloud broadcast: '+d2.contacts+' contacts, audio: '+d2.audio+' id: '+d2.broadcastId);
