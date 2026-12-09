@@ -222,6 +222,28 @@ async function cmd(ccid, action, body={}) {
   return r.ok;
 }
 
+
+// Download a call recording and keep it as a normal audio-library entry so it can be broadcast later.
+async function saveRecordingAsAudio(vm) {
+  if (vm.audioId && getAudio(vm.audioId)?.data) return getAudio(vm.audioId);
+  if (!vm.recordingUrl) return null;
+  const r = await fetch(vm.recordingUrl, {
+    headers: vm.recordingUrl.includes('api.telnyx.com') ? {'Authorization': `Bearer ${TELNYX_API_KEY}`} : {}
+  });
+  if (!r.ok) throw new Error('download failed HTTP ' + r.status);
+  const buf = Buffer.from(await r.arrayBuffer());
+  const id = uid();
+  const when = new Date(vm.date).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+  const entry = { id, name: `Announcement ${vm.name || vm.from || ''} ${when}`.replace(/\s+/g,' ').trim(),
+    data: 'data:audio/mpeg;base64,' + buf.toString('base64'), type: 'audio/mpeg',
+    publicUrl: `${SERVER_URL}/api/audio/${id}`, isBroadcast: true, date: new Date().toLocaleDateString() };
+  DATA.audioLib.push(entry);
+  vm.audioId = id;
+  saveData();
+  console.log(`[ANN] Saved announcement audio (${Math.round(buf.length/1024)}KB) from ${vm.from}`);
+  return entry;
+}
+
 async function handleInbound(type, payload, ccid, state) {
   const caller  = state.callerPhone || payload?.from || 'Unknown';
   const greeting = getAudio(DATA.ivrSettings.greetingId);
@@ -284,9 +306,15 @@ async function handleInbound(type, payload, ccid, state) {
             client_state:enc({mode:'inbound_ivr',step:'record_prompt',callerPhone:caller})});
         }
       } else if (digits === '3') {
-        await cmd(ccid,'gather_using_speak',{payload:'Enter your PIN then press pound.',voice:'female',language:'en-US',
-          minimum_digits:4,maximum_digits:8,inter_digit_timeout_secs:15,
-          client_state:enc({mode:'inbound_ivr',step:'pin_entry',callerPhone:caller})});
+        // Press 3 = leave an ANNOUNCEMENT (no PIN). It is saved for the admin to review in the app.
+        const press3Audio = getAudio(DATA.ivrSettings.press3Id);
+        if (press3Audio?.publicUrl) {
+          await cmd(ccid,'playback_start',{audio_url:press3Audio.publicUrl,
+            client_state:enc({mode:'inbound_ivr',step:'press3_playing',callerPhone:caller})});
+        } else {
+          await cmd(ccid,'speak',{payload:'Record your announcement after the beep. Hang up when you are done.',
+            voice:'female',language:'en-US',client_state:enc({mode:'inbound_ivr',step:'record_broadcast_prompt',callerPhone:caller})});
+        }
       } else { await cmd(ccid,'hangup',{}); }
 
     } else if (state.step === 'pin_entry') {
@@ -337,7 +365,7 @@ async function handleInbound(type, payload, ccid, state) {
         client_state:enc({mode:'inbound_ivr',step:'recording_voicemail',callerPhone:caller})});
     } else if (step === 'record_broadcast_prompt') {
       await cmd(ccid,'record_start',{format:'mp3',channels:'single',play_beep:true,max_length:180,timeout_secs:5,
-        client_state:enc({mode:'inbound_ivr',step:'recording_broadcast',callerPhone:caller})});
+        client_state:enc({mode:'inbound_ivr',step:'recording_announcement',callerPhone:caller})});
     } else if (step === 'playback_before_review') {
       if (state.recordingUrl) {
         await cmd(ccid,'playback_start',{audio_url:state.recordingUrl,
@@ -354,7 +382,7 @@ async function handleInbound(type, payload, ccid, state) {
         client_state:enc({mode:'inbound_ivr',step:'record_prompt',callerPhone:caller})});
     } else if (step === 'press3_playing') {
       await cmd(ccid,'record_start',{format:'mp3',channels:'single',play_beep:true,max_length:180,timeout_secs:5,
-        client_state:enc({mode:'inbound_ivr',step:'recording_broadcast',callerPhone:caller})});
+        client_state:enc({mode:'inbound_ivr',step:'recording_announcement',callerPhone:caller})});
     } else if (step === 'playing_broadcast') {
       const callerNorm3=normalizePhone(caller);
       const callerBcastIds3=new Set(DATA.callLog.filter(cl=>cl.direction==='outbound'&&normalizePhone(cl.number)===callerNorm3).map(cl=>cl.broadcastId).filter(Boolean));
@@ -382,7 +410,15 @@ async function handleInbound(type, payload, ccid, state) {
     console.log(`[IVR] Recording saved: ${url} step: ${state.step}`);
     if (state.step === 'recording_voicemail') {
       DATA.voicemails.push({id:uid(),from:caller,name:matchName(caller),recordingUrl:url,date:new Date().toISOString()});
+      saveData();
       await cmd(ccid,'speak',{payload:'Thank you. Message saved. Goodbye.',voice:'female',language:'en-US',
+        client_state:enc({mode:'inbound_ivr',step:'record_saved',callerPhone:caller})});
+    } else if (state.step === 'recording_announcement') {
+      const vm = {id:uid(),kind:'announcement',from:caller,name:matchName(caller),recordingUrl:url,date:new Date().toISOString()};
+      DATA.voicemails.push(vm);
+      saveData();
+      saveRecordingAsAudio(vm).catch(e=>console.error('[ANN] copy failed:',e.message)); // keep our own copy (Telnyx links expire)
+      await cmd(ccid,'speak',{payload:'Thank you. Your announcement was saved. Goodbye.',voice:'female',language:'en-US',
         client_state:enc({mode:'inbound_ivr',step:'record_saved',callerPhone:caller})});
     } else if (state.step === 'recording_broadcast') {
       await cmd(ccid,'speak',{payload:'Recording complete. Here is your message.',voice:'female',language:'en-US',
@@ -917,8 +953,23 @@ app.post('/ivr/sms', (req, res) => {
 });
 
 // Proxy voicemail audio (Telnyx URLs require auth)
+app.post('/api/voicemails/:id/to-audio', async (req,res) => {
+  const vm = DATA.voicemails.find(v=>v.id===req.params.id);
+  if(!vm) return res.status(404).json({error:'Recording not found'});
+  try {
+    const a = await saveRecordingAsAudio(vm);
+    if(!a) return res.status(404).json({error:'No recording available'});
+    res.json({ok:true,id:a.id,name:a.name,type:a.type,publicUrl:a.publicUrl});
+  } catch(e) { res.status(502).json({error:'Could not fetch the recording: '+e.message}); }
+});
 app.get('/api/voicemails/:id/audio', async (req,res) => {
   const vm = DATA.voicemails.find(v=>v.id===req.params.id);
+  const own = vm?.audioId ? getAudio(vm.audioId) : null;
+  if(own?.data){            // our durable copy
+    const b64=own.data.includes(',')?own.data.split(',')[1]:own.data;
+    res.setHeader('Content-Type',own.type||'audio/mpeg');
+    return res.send(Buffer.from(b64,'base64'));
+  }
   if(!vm||!vm.recordingUrl) return res.status(404).send('Not found');
   try {
     const r = await fetch(vm.recordingUrl, {
