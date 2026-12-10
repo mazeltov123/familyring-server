@@ -262,7 +262,7 @@ async function handleInbound(type, payload, ccid, state) {
       });
     } else {
       await cmd(ccid, 'gather_using_speak', {
-        payload:'Press 1 for past broadcasts. Press 2 for voicemail. Press 3 to record and send a broadcast.',
+        payload:'Press 1 to hear broadcasts sent to your number. Press 2 to leave a message. Press 3 to record an announcement.',
         voice:'female', language:'en-US', minimum_digits:1, maximum_digits:1,
         valid_digits:'123', inter_digit_timeout_secs:10,
         client_state: enc({ mode:'inbound_ivr', step:'menu', callerPhone:caller }),
