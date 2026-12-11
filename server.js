@@ -561,6 +561,7 @@ async function triggerBroadcast(audio, contacts, rsvp=null, existingId=null) {
       const cpm = DATA.ivrSettings.callsPerMinute || 12;
       const delayMs = Math.round(60000 / cpm);
       await sleep(delayMs);
+      if (rec.status === 'cancelled') { console.log(`📢 Broadcast ${rec.id} stopped before contact ${i+1}/${contacts.length}`); break; }
     }
     const phone=normalizePhone(c.phone);
     try {
