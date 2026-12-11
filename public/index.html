@@ -1885,8 +1885,34 @@ function audioFileExt(type){
   if(type.includes('mpeg')||type.includes('mp3'))return 'mp3';
   return 'mp3';
 }
-function renderAudioList(){const q=(document.getElementById('audioSearch').value||'').trim().toLowerCase();const lib=getAudioLib().filter(a=>!q||a.name.toLowerCase().includes(q));const listEl=document.getElementById('audioList'),emptyEl=document.getElementById('audioEmpty');if(!lib.length){listEl.innerHTML='';emptyEl.style.display='block';return;}emptyEl.style.display='none';listEl.innerHTML=lib.map(a=>{const kb=Math.round(a.size/1024);const ext=audioFileExt(a.type);const dlName=(a.name||'audio').replace(/[\\/:*?"<>|]/g,'_')+'.'+ext;return '<div id="audiorow-'+a.id+'" style="background:#fff;border:1.5px solid var(--border);border-radius:12px;padding:11px 14px;display:flex;align-items:center;gap:10px;"><div style="font-size:1.6rem;flex-shrink:0">&#127925;</div><div style="flex:1;min-width:0"><div style="font-weight:600;font-size:0.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+a.name+'</div><div style="font-size:0.72rem;color:var(--muted)">'+kb+'KB &middot; '+a.date+'</div><audio id="audiopreview-'+a.id+'" src="'+a.data+'" style="display:none"></audio></div><button onclick="playAudioTemplate(\''+a.id+'\')" id="playbtn-'+a.id+'" style="background:var(--warm);border:none;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:1rem">&#9654;&#65039;</button><a href="'+a.data+'" download="'+dlName+'" title="Download" style="background:var(--warm);border:none;border-radius:8px;padding:6px 8px;cursor:pointer;font-size:0.82rem;text-decoration:none;display:inline-flex;align-items:center;justify-content:center">&#11015;&#65039;</a><button onclick="openRenameAudio(\''+a.id+'\')" style="background:var(--warm);border:none;border-radius:8px;padding:6px 8px;cursor:pointer;font-size:0.82rem">&#9998;&#65039;</button><button onclick="deleteAudioTemplate(\''+a.id+'\')" style="background:var(--red-light);border:none;border-radius:8px;padding:6px 8px;cursor:pointer;font-size:0.82rem">&#128465;</button></div>';}).join('');}
-function playAudioTemplate(id){if(currentAudioEl){currentAudioEl.pause();currentAudioEl.currentTime=0;}const audio=document.getElementById('audiopreview-'+id),btn=document.getElementById('playbtn-'+id);if(!audio)return;if(audio.paused){audio.play();btn.innerHTML='&#9209;&#65039;';currentAudioEl=audio;audio.onended=()=>{btn.innerHTML='&#9654;&#65039;';currentAudioEl=null;};}else{audio.pause();audio.currentTime=0;btn.innerHTML='&#9654;&#65039;';currentAudioEl=null;}}
+function renderAudioList(){const q=(document.getElementById('audioSearch').value||'').trim().toLowerCase();const lib=getAudioLib().filter(a=>!q||a.name.toLowerCase().includes(q));const listEl=document.getElementById('audioList'),emptyEl=document.getElementById('audioEmpty');if(!lib.length){listEl.innerHTML='';emptyEl.style.display='block';return;}emptyEl.style.display='none';listEl.innerHTML=lib.map(a=>{const kb=Math.round(a.size/1024);const ext=audioFileExt(a.type);const dlName=(a.name||'audio').replace(/[\\/:*?"<>|]/g,'_')+'.'+ext;return '<div id="audiorow-'+a.id+'" style="background:#fff;border:1.5px solid var(--border);border-radius:12px;padding:11px 14px;display:flex;align-items:center;gap:10px;"><div style="font-size:1.6rem;flex-shrink:0">&#127925;</div><div style="flex:1;min-width:0"><div style="font-weight:600;font-size:0.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+a.name+'</div><div style="font-size:0.72rem;color:var(--muted)">'+kb+'KB &middot; '+a.date+'</div><audio id="audiopreview-'+a.id+'" src="'+a.data+'" style="display:none"></audio></div><button onclick="playAudioTemplate(\''+a.id+'\')" id="playbtn-'+a.id+'" style="background:var(--warm);border:none;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:1rem">&#9654;&#65039;</button><button onclick="stopAllAudioTemplates()" id="stopbtn-'+a.id+'" title="Stop" style="display:none;background:var(--red-light);color:var(--red,#c94040);border:none;border-radius:8px;padding:6px 10px;cursor:pointer;font-size:0.85rem;font-weight:700;align-items:center;gap:4px">&#9209;&#65039; Stop</button><a href="'+a.data+'" download="'+dlName+'" title="Download" style="background:var(--warm);border:none;border-radius:8px;padding:6px 8px;cursor:pointer;font-size:0.82rem;text-decoration:none;display:inline-flex;align-items:center;justify-content:center">&#11015;&#65039;</a><button onclick="openRenameAudio(\''+a.id+'\')" style="background:var(--warm);border:none;border-radius:8px;padding:6px 8px;cursor:pointer;font-size:0.82rem">&#9998;&#65039;</button><button onclick="deleteAudioTemplate(\''+a.id+'\')" style="background:var(--red-light);border:none;border-radius:8px;padding:6px 8px;cursor:pointer;font-size:0.82rem">&#128465;</button></div>';}).join('');}
+function stopAllAudioTemplates(){
+  if(currentAudioEl){try{currentAudioEl.pause();currentAudioEl.currentTime=0;}catch(e){}currentAudioEl=null;}
+  document.querySelectorAll('[id^="playbtn-"]').forEach(b=>{b.innerHTML='&#9654;&#65039;';});
+  document.querySelectorAll('[id^="stopbtn-"]').forEach(b=>{b.style.display='none';});
+}
+function playAudioTemplate(id){
+  const audio=document.getElementById('audiopreview-'+id),btn=document.getElementById('playbtn-'+id),stop=document.getElementById('stopbtn-'+id);
+  if(!audio)return;
+  if(currentAudioEl===audio){            // same file: pause / resume
+    if(audio.paused){audio.play().catch(()=>{});btn.innerHTML='&#9208;&#65039;';}
+    else{audio.pause();btn.innerHTML='&#9654;&#65039;';}
+    return;
+  }
+  stopAllAudioTemplates();               // another file was playing: stop it first
+  audio.currentTime=0;
+  audio.play().catch(()=>{});
+  currentAudioEl=audio;
+  btn.innerHTML='&#9208;&#65039;';
+  if(stop)stop.style.display='inline-flex';
+  audio.onended=()=>stopAllAudioTemplates();
+}
+// stop any preview when the Audio Library window is closed
+document.addEventListener('DOMContentLoaded',function(){
+  const m=document.getElementById('audioModal');
+  if(m)new MutationObserver(function(){if(!m.classList.contains('open'))stopAllAudioTemplates();}).observe(m,{attributes:true,attributeFilter:['class']});
+});
+
 function openRenameAudio(id){const a=getAudioLib().find(x=>x.id===id);if(!a)return;document.getElementById('renameAudioId').value=id;document.getElementById('renameAudioInput').value=a.name;document.getElementById('renameAudioModal').classList.add('open');setTimeout(()=>document.getElementById('renameAudioInput').select(),100);}
 function saveRenameAudio(){const id=document.getElementById('renameAudioId').value,name=document.getElementById('renameAudioInput').value.trim();if(!name){showToast('Enter a name.');return;}const lib=getAudioLib(),a=lib.find(x=>x.id===id);if(a)a.name=name;saveAudioLib(lib);closeModal('renameAudioModal');renderAudioList();showToast('Renamed to "'+name+'"');}
 function deleteAudioTemplate(id){const lib=getAudioLib(),a=lib.find(x=>x.id===id);if(!a)return;const row=document.getElementById('audiorow-'+id);if(row)row.innerHTML='<span style="font-size:0.85rem;color:var(--red);font-weight:500;flex:1">Delete "'+a.name+'"?</span><button onclick="confirmDeleteAudio(\''+id+'\')" style="padding:6px 14px;background:var(--red);color:#fff;border:none;border-radius:8px;cursor:pointer;font-family:\'DM Sans\',sans-serif;font-weight:600">Yes, Delete</button><button onclick="renderAudioList()" style="padding:6px 12px;background:var(--warm);color:var(--charcoal);border:none;border-radius:8px;cursor:pointer;font-family:\'DM Sans\',sans-serif">Cancel</button>';}
@@ -4128,6 +4154,7 @@ async function sendBroadcastViaCloud(audio, recips, cloudUrl, _retried){
       bh.push(localRecord);
       saveBroadcastHistory(bh);
       appendDebug('✅ Broadcast history record saved locally');
+      showRunningBroadcastBar(d2.broadcastId,audio.name,d2.contacts);
     } else {
       throw new Error(JSON.stringify(d2));
     }
@@ -4136,6 +4163,78 @@ async function sendBroadcastViaCloud(audio, recips, cloudUrl, _retried){
     appendDebug('❌ Cloud broadcast error: '+e.message);
   }
 }
+
+// ── Running-broadcast bar with a Stop button ───────────────────────────────
+let _bcBarId=null,_bcBarTimer=null,_bcStopArmed=null;
+function _bcEnsureBar(){
+  let el=document.getElementById('bcRunBar');
+  if(el)return el;
+  el=document.createElement('div');el.id='bcRunBar';
+  el.style.cssText="position:fixed;left:0;right:0;bottom:0;z-index:900;background:#2a2420;color:#fff;padding:10px 14px calc(10px + env(safe-area-inset-bottom));display:none;align-items:center;gap:10px;box-shadow:0 -4px 16px rgba(0,0,0,.28);font-family:'DM Sans',sans-serif";
+  el.innerHTML='<div style="font-size:1.4rem">📢</div><div style="flex:1;min-width:0"><div id="bcRunTitle" style="font-weight:700;font-size:0.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div><div id="bcRunSub" style="font-size:0.75rem;opacity:.8">Starting…</div></div>'
+    +'<button id="bcRunStop" onclick="stopRunningBroadcastBar()" style="background:#c94040;color:#fff;border:none;border-radius:10px;padding:11px 14px;font-weight:700;font-size:0.85rem;cursor:pointer;white-space:nowrap">⏹ Stop broadcast</button>';
+  document.body.appendChild(el);
+  return el;
+}
+function showRunningBroadcastBar(id,name,total){
+  if(!id)return;
+  _bcBarId=id;
+  const el=_bcEnsureBar();
+  document.getElementById('bcRunTitle').textContent='Broadcasting: '+(name||'');
+  document.getElementById('bcRunSub').textContent='Starting · '+(total||'?')+' contacts';
+  document.getElementById('bcRunStop').textContent='⏹ Stop broadcast';
+  el.style.display='flex';document.body.style.paddingBottom='76px';
+  clearInterval(_bcBarTimer);_bcBarTimer=setInterval(_bcBarPoll,4000);
+  setTimeout(_bcBarPoll,1500);
+}
+function hideRunningBroadcastBar(){
+  clearInterval(_bcBarTimer);_bcBarTimer=null;_bcBarId=null;
+  clearTimeout(_bcStopArmed);_bcStopArmed=null;
+  const el=document.getElementById('bcRunBar');if(el)el.style.display='none';
+  document.body.style.paddingBottom='';
+}
+async function _bcBarPoll(){
+  const cu=getCloudUrl();if(!cu||!_bcBarId)return;
+  try{
+    const list=await (await fetch(cu+'/api/broadcasts')).json();
+    const b=list.find(x=>x.id===_bcBarId);
+    if(!b||b.status!=='running'){hideRunningBroadcastBar();return;}
+    const total=b.totalContacts||0,placed=b.attempted||0;
+    document.getElementById('bcRunSub').textContent=(placed>=total&&total?'All '+total+' calls placed · waiting for results':placed+' of '+total+' calls placed')+' · '+(b.answered||0)+' answered';
+  }catch(e){}
+}
+async function stopRunningBroadcastBar(){
+  const btn=document.getElementById('bcRunStop');
+  if(!_bcStopArmed){           // first tap arms it, second tap confirms (avoids accidental stops)
+    btn.textContent='Tap again to STOP';
+    _bcStopArmed=setTimeout(function(){_bcStopArmed=null;btn.textContent='⏹ Stop broadcast';},4000);
+    return;
+  }
+  clearTimeout(_bcStopArmed);_bcStopArmed=null;
+  const cu=getCloudUrl(),id=_bcBarId;
+  btn.textContent='Stopping…';
+  try{
+    const r=await fetch(cu+'/api/broadcasts/'+id+'/cancel',{method:'POST'});
+    const d=await r.json();
+    if(d.ok||/not running/i.test(d.error||'')){
+      showToast('🛑 Broadcast stopped. No more calls will be placed.',5000);
+      const bh=getBroadcastHistory();const rec=bh.find(b=>b.cloudBroadcastId===id);
+      if(rec){rec.status='cancelled';if(d.answered!=null)rec.answered=d.answered;if(d.missed!=null)rec.missed=d.missed;saveBroadcastHistory(bh);}
+      hideRunningBroadcastBar();
+    }else{showToast('❌ '+(d.error||'Could not stop'));btn.textContent='⏹ Stop broadcast';}
+  }catch(e){showToast('❌ Stop failed: '+e.message);btn.textContent='⏹ Stop broadcast';}
+}
+// reopening the app while a broadcast is still running brings the Stop bar back
+window.addEventListener('load',function(){
+  setTimeout(async function(){
+    const cu=getCloudUrl();if(!cu||_bcBarId)return;
+    try{
+      const list=await (await fetch(cu+'/api/broadcasts')).json();
+      const run=list.find(b=>b.status==='running');
+      if(run)showRunningBroadcastBar(run.id,run.audioName,run.totalContacts);
+    }catch(e){}
+  },2500);
+});
 function openCloudSyncModal(){
   const url=getCloudUrl();
   if(url)document.getElementById('cloudServerUrl').value=url;
