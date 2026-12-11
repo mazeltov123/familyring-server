@@ -2120,9 +2120,11 @@ function renderBroadcastGroups(){
   const btns=document.getElementById('broadcastGroupBtns');
   if(!btns)return;
   btns.innerHTML='';
+  const gcount={};
+  contacts.forEach(c=>{contactGroups(c).forEach(g=>{gcount[g]=(gcount[g]||0)+1;});});
   groups.forEach(g=>{
     const label=g==='all'?'All':g;
-    const count=g==='all'?contacts.length:contacts.filter(c=>contactInGroup(c,g)).length;
+    const count=g==='all'?contacts.length:(gcount[g]||0);
     const sel=broadcastSelectedGroup===g;
     const btn=document.createElement('button');
     btn.textContent=label+' ('+count+')';
@@ -2152,10 +2154,14 @@ function renderBcastContactGrid(){
   if(!list.length){
     grid.innerHTML='<div style="text-align:center;color:var(--muted);font-size:0.82rem;padding:12px">No contacts found</div>';
   } else {
-    list.forEach(function(ct){
+    const BC_MAX=120;
+    const shown=list.length>BC_MAX?list.slice(0,BC_MAX):list;
+    const frag=document.createDocumentFragment();
+    shown.forEach(function(ct){
       const sel=bcastSelectedIds.has(ct.id);
       const ini=ct.name.split(' ').map(function(w){return w[0]||'';}).join('').slice(0,2).toUpperCase();
       const row=document.createElement('div');
+      row.setAttribute('data-cid',ct.id);
       row.style.cssText='display:flex;align-items:center;gap:9px;padding:6px 8px;border-radius:8px;cursor:pointer;transition:all 0.12s;user-select:none;background:'+(sel?'var(--green-light)':'transparent')+';border:1.5px solid '+(sel?'var(--green)':'transparent');
       row.onclick=(function(id){return function(){toggleBcastContact(id);};})(ct.id);
       const check=document.createElement('div');
@@ -2168,8 +2174,15 @@ function renderBcastContactGrid(){
       info.style.cssText='flex:1;min-width:0';
       info.innerHTML='<div style="font-weight:700;font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+ct.name+'</div><div style="font-size:0.72rem;color:var(--muted)">'+ct.phone+'</div>';
       row.appendChild(check);row.appendChild(avatar);row.appendChild(info);
-      grid.appendChild(row);
+      frag.appendChild(row);
     });
+    grid.appendChild(frag);
+    if(list.length>BC_MAX){
+      const more=document.createElement('div');
+      more.style.cssText='text-align:center;color:var(--muted);font-size:0.78rem;padding:10px';
+      more.textContent='Showing '+BC_MAX+' of '+list.length+' — type in the search box or pick a group to find others. "Select All" still selects all '+list.length+'.';
+      grid.appendChild(more);
+    }
   }
   const n=bcastSelectedIds.size;
   const el=document.getElementById('broadcastRecipCount');
@@ -2186,7 +2199,22 @@ function renderBcastContactGrid(){
 function toggleBcastContact(id){
   if(bcastSelectedIds.has(id))bcastSelectedIds.delete(id);
   else bcastSelectedIds.add(id);
-  renderBcastContactGrid();
+  const grid=document.getElementById('bcastContactGrid');
+  const row=grid&&Array.prototype.find.call(grid.children,function(r){return r.getAttribute&&r.getAttribute('data-cid')===id;});
+  if(row){
+    const sel=bcastSelectedIds.has(id);
+    row.style.background=sel?'var(--green-light)':'transparent';
+    row.style.border='1.5px solid '+(sel?'var(--green)':'transparent');
+    const chk=row.firstChild;
+    chk.style.borderColor=sel?'var(--green)':'var(--border)';
+    chk.style.background=sel?'var(--green)':'transparent';
+    chk.textContent=sel?'✓':'';
+    const n=bcastSelectedIds.size;
+    const el=document.getElementById('broadcastRecipCount');
+    if(el)el.textContent=n+' contact'+(n!==1?'s':'')+' selected';
+    const saBtn=document.getElementById('bcastSelectAllBtn');
+    if(saBtn)saBtn.textContent=(n>0&&contacts.length&&contacts.every(function(c){return bcastSelectedIds.has(c.id);}))?'Deselect All':'Select All';
+  } else renderBcastContactGrid();
   updateBroadcastSummary();
 }
 
@@ -2203,8 +2231,8 @@ function bcastClearAll(){
   base.forEach(c=>bcastSelectedIds.delete(c.id));
   renderBcastContactGrid();updateBroadcastSummary();
 }
-function renderBroadcastAudioPicker(){const lib=getAudioLib(),picker=document.getElementById('broadcastAudioPicker'),noAud=document.getElementById('broadcastNoAudio');if(!lib.length){picker.style.display='none';noAud.style.display='block';return;}picker.style.display='flex';noAud.style.display='none';picker.innerHTML=lib.map(a=>{const sel=broadcastSelectedAudioId===a.id;const kb=Math.round(a.size/1024);return '<div onclick="selectBroadcastAudio(\''+a.id+'\')" style="display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:10px;border:1.5px solid '+(sel?'var(--green)':'var(--border)')+';background:'+(sel?'var(--green-light)':'#fff')+';cursor:pointer;transition:all 0.15s"><div style="width:20px;height:20px;border-radius:50%;border:2px solid '+(sel?'var(--green)':'var(--border)')+';background:'+(sel?'var(--green)':'transparent')+';display:flex;align-items:center;justify-content:center;color:#fff;font-size:0.65rem;flex-shrink:0">'+(sel?'&#10003;':'')+'</div><span style="font-size:1.2rem">&#127925;</span><div style="flex:1;min-width:0"><div style="font-weight:600;font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+a.name+'</div><div style="font-size:0.72rem;color:var(--muted)">'+kb+'KB &middot; '+a.date+'</div></div><audio id="bcastpreview-'+a.id+'" src="'+a.data+'" style="display:none"></audio><button onclick="event.stopPropagation();playBcastPreview(\''+a.id+'\')" id="bcastplay-'+a.id+'" style="background:var(--warm);border:none;border-radius:7px;padding:4px 9px;cursor:pointer;font-size:0.9rem">&#9654;&#65039;</button></div>';}).join('');}
-function playBcastPreview(id){if(currentAudioEl){currentAudioEl.pause();currentAudioEl.currentTime=0;}document.querySelectorAll('[id^="bcastplay-"]').forEach(b=>b.innerHTML='&#9654;&#65039;');const audio=document.getElementById('bcastpreview-'+id),btn=document.getElementById('bcastplay-'+id);if(!audio)return;audio.play();btn.innerHTML='&#9209;&#65039;';currentAudioEl=audio;audio.onended=()=>{btn.innerHTML='&#9654;&#65039;';currentAudioEl=null;};}
+function renderBroadcastAudioPicker(){const lib=getAudioLib(),picker=document.getElementById('broadcastAudioPicker'),noAud=document.getElementById('broadcastNoAudio');if(!lib.length){picker.style.display='none';noAud.style.display='block';return;}picker.style.display='flex';noAud.style.display='none';picker.innerHTML=lib.map(a=>{const sel=broadcastSelectedAudioId===a.id;const kb=Math.round(a.size/1024);return '<div onclick="selectBroadcastAudio(\''+a.id+'\')" style="display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:10px;border:1.5px solid '+(sel?'var(--green)':'var(--border)')+';background:'+(sel?'var(--green-light)':'#fff')+';cursor:pointer;transition:all 0.15s"><div style="width:20px;height:20px;border-radius:50%;border:2px solid '+(sel?'var(--green)':'var(--border)')+';background:'+(sel?'var(--green)':'transparent')+';display:flex;align-items:center;justify-content:center;color:#fff;font-size:0.65rem;flex-shrink:0">'+(sel?'&#10003;':'')+'</div><span style="font-size:1.2rem">&#127925;</span><div style="flex:1;min-width:0"><div style="font-weight:600;font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+a.name+'</div><div style="font-size:0.72rem;color:var(--muted)">'+kb+'KB &middot; '+a.date+'</div></div><button onclick="event.stopPropagation();playBcastPreview(\''+a.id+'\')" id="bcastplay-'+a.id+'" style="background:var(--warm);border:none;border-radius:7px;padding:4px 9px;cursor:pointer;font-size:0.9rem">&#9654;&#65039;</button></div>';}).join('');}
+function playBcastPreview(id){if(currentAudioEl){currentAudioEl.pause();currentAudioEl.currentTime=0;}document.querySelectorAll('[id^="bcastplay-"]').forEach(b=>b.innerHTML='&#9654;&#65039;');const btn=document.getElementById('bcastplay-'+id);const src=getAudioLib().find(x=>x.id===id);if(!src||!btn)return;const audio=new Audio(src.data);audio.play();btn.innerHTML='&#9209;&#65039;';currentAudioEl=audio;audio.onended=()=>{btn.innerHTML='&#9654;&#65039;';currentAudioEl=null;};}
 function selectBroadcastAudio(id){broadcastSelectedAudioId=broadcastSelectedAudioId===id?null:id;renderBroadcastAudioPicker();updateBroadcastSummary();}
 function handleBroadcastAudioUpload(e){const file=e.target.files[0];if(!file)return;if(file.size>5*1024*1024){showToast('File too large — max 5MB');return;}const reader=new FileReader();reader.onload=ev=>{const lib=getAudioLib(),name=file.name.replace(/\.[^.]+$/,''),newA={id:uid(),name,data:ev.target.result,type:file.type,size:file.size,date:new Date().toLocaleDateString()};lib.push(newA);saveAudioLib(lib);broadcastSelectedAudioId=newA.id;renderBroadcastAudioPicker();updateBroadcastSummary();showToast('"'+name+'" uploaded and selected!');};reader.readAsDataURL(file);e.target.value='';}
 function updateBroadcastSummary(){
