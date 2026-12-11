@@ -2246,22 +2246,12 @@ function executeBroadcast(){
       const ms={minute:60000,hour:3600000,day:86400000}[repeatUnit]||3600000;
       for(let i=1;i<repeatTimes;i++) sendTimes.push(new Date(dt.getTime()+i*repeatEvery*ms));
     }
-    const scheduled=JSON.parse(localStorage.getItem('familyring_scheduled')||'[]');
-    sendTimes.forEach((st,i)=>{
-      const id=uid();
-      scheduled.push({id,audioId:audio?.id||null,audioName:audio?.name||(smsText?'SMS':''),
-        smsText,bcastType,group:broadcastSelectedGroup,
-        recipIds:recips.map(r=>r.id),recipCount:recips.length,
-        scheduledFor:st.toISOString(),created:new Date().toISOString(),status:'pending',
-        repeatIndex:i+1,repeatTotal:sendTimes.length,
-        callsPerMinute:parseInt(document.getElementById('bcastCallsPerMin')?.value)||12});
-      const msUntil=st-new Date();
-      if(msUntil>0&&msUntil<7*24*60*60*1000) setTimeout(()=>fireScheduledBroadcast(id),msUntil);
-    });
-    localStorage.setItem('familyring_scheduled',JSON.stringify(scheduled));
+    const cloudUrl=getCloudUrl();
+    if(!cloudUrl){showToast('⚠ Set your cloud server first (☁️ Sync to Cloud) — scheduled sends run on the server.',6000);return;}
+    const cpm=parseInt(document.getElementById('bcastCallsPerMin')?.value)||12;
     closeModal('broadcastModal');
-    const lbl=dt.toLocaleString(undefined,{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
-    showToast((sendTimes.length>1?'🔁 Scheduled '+sendTimes.length+' sends — first: ':'🕐 Scheduled for ')+lbl,5000);
+    showToast('⏳ Scheduling on the server…',3000);
+    scheduleOnServer({audio,recips,sendTimes,smsText,bcastType:bcastType,group:broadcastSelectedGroup,cpm,cloudUrl});
   } else {
     closeModal('broadcastModal');
     const cloudUrl=getCloudUrl();
@@ -2285,9 +2275,77 @@ function executeBroadcast(){
     }
   }
 }
+
+// ── Server-side scheduling: runs even when the app/phone is closed ─────────
+async function ensureAudioOnServer(audio,cloudUrl){
+  // returns the server id for this audio, uploading it if the server doesn't have it
+  async function upload(){
+    const r=await fetch(cloudUrl+'/api/audio/upload',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name:audio.name,data:audio.data,type:audio.type,isBroadcast:true})});
+    const d=await r.json();
+    if(!d.id)throw new Error('Audio upload failed: '+JSON.stringify(d));
+    saveAudioLib(getAudioLib().map(a=>a.id===audio.id?{...a,serverId:d.id,publicUrl:d.publicUrl}:a));
+    return d.id;
+  }
+  if(audio.serverId){
+    try{const h=await fetch(cloudUrl+'/api/audio/'+audio.serverId,{method:'HEAD'});if(h.ok)return audio.serverId;}catch(e){}
+  }
+  return await upload();
+}
+async function scheduleOnServer(o){
+  const {audio,recips,sendTimes,smsText,bcastType,group,cpm,cloudUrl}=o;
+  try{
+    let serverAudioId=null;
+    if(bcastType==='voice'||bcastType==='both'){
+      appendDebug('⬆ Checking audio on server…');
+      serverAudioId=await ensureAudioOnServer(audio,cloudUrl);
+    }
+    appendDebug('⬆ Syncing contacts…');
+    await fetch(cloudUrl+'/api/sync/contacts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({contacts})});
+    const scheduled=JSON.parse(localStorage.getItem('familyring_scheduled')||'[]');
+    let ok=0;
+    for(let i=0;i<sendTimes.length;i++){
+      const st=sendTimes[i];
+      const r=await fetch(cloudUrl+'/api/schedule',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({audioId:serverAudioId,recipientIds:recips.map(r=>r.id),scheduledFor:st.toISOString(),
+          name:audio?.name||(smsText?'SMS':''),bcastType,smsText,callsPerMinute:cpm,repeatIndex:i+1,repeatTotal:sendTimes.length})});
+      const d=await r.json();
+      if(!d.ok)throw new Error(d.error||JSON.stringify(d));
+      scheduled.push({id:uid(),serverScheduleId:d.id,server:true,audioId:audio?.id||null,audioName:audio?.name||(smsText?'SMS':''),
+        smsText,bcastType,group,recipIds:recips.map(r=>r.id),recipCount:recips.length,
+        scheduledFor:st.toISOString(),created:new Date().toISOString(),status:'pending',
+        repeatIndex:i+1,repeatTotal:sendTimes.length,callsPerMinute:cpm});
+      ok++;
+    }
+    localStorage.setItem('familyring_scheduled',JSON.stringify(scheduled));
+    const lbl=sendTimes[0].toLocaleString(undefined,{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+    showToast((ok>1?'🔁 Scheduled '+ok+' sends on the server — first: ':'🕐 Scheduled on the server for ')+lbl+'. It will run even if the app is closed.',7000);
+    appendDebug('✅ Scheduled '+ok+' send(s) on server');
+  }catch(e){
+    showToast('❌ Could not schedule: '+e.message,7000);
+    appendDebug('❌ Schedule error: '+e.message);
+  }
+}
+async function refreshScheduledFromServer(){
+  const cu=getCloudUrl();if(!cu)return;
+  try{
+    const list=await (await fetch(cu+'/api/scheduled')).json();
+    const byId={};list.forEach(x=>{byId[x.id]=x;});
+    const all=JSON.parse(localStorage.getItem('familyring_scheduled')||'[]');
+    let changed=false;
+    all.forEach(s=>{
+      if(!s.server||!s.serverScheduleId)return;
+      const sv=byId[s.serverScheduleId];if(!sv)return;
+      if(sv.scheduledFor&&sv.scheduledFor!==s.scheduledFor&&sv.status==='pending'){s.scheduledFor=sv.scheduledFor;changed=true;}
+      if(sv.status!==s.status){s.status=sv.status;changed=true;}
+      if(sv.note&&sv.note!==s.note){s.note=sv.note;changed=true;}
+    });
+    if(changed)localStorage.setItem('familyring_scheduled',JSON.stringify(all));
+  }catch(e){}
+}
 function fireScheduledBroadcast(id){
   const scheduled=JSON.parse(localStorage.getItem('familyring_scheduled')||'[]');
-  const item=scheduled.find(s=>s.id===id);if(!item||item.status!=='pending')return;
+  const item=scheduled.find(s=>s.id===id);if(!item||item.status!=='pending'||item.server)return;
   item.status='fired';localStorage.setItem('familyring_scheduled',JSON.stringify(scheduled));
   const recips=contacts.filter(c=>item.recipIds.includes(c.id));
   if(!recips.length){showToast('Scheduled broadcast: no contacts found.');return;}
@@ -2314,7 +2372,7 @@ function fireScheduledBroadcast(id){
 (function rearmScheduled(){
   const scheduled=JSON.parse(localStorage.getItem('familyring_scheduled')||'[]');
   scheduled.forEach(s=>{
-    if(s.status!=='pending')return;
+    if(s.status!=='pending'||s.server)return;
     const ms=new Date(s.scheduledFor)-new Date();
     if(ms>0&&ms<7*24*60*60*1000)setTimeout(()=>fireScheduledBroadcast(s.id),ms);
   });
@@ -4977,9 +5035,11 @@ async function saveTaskEdit(){
 
 
 // ── SCHEDULED BROADCASTS ──────────────────────────────────────────────────
-function openScheduledModal(){
+async function openScheduledModal(){
   renderScheduledList();
   document.getElementById('scheduledModal').classList.add('open');
+  await refreshScheduledFromServer();
+  renderScheduledList();
 }
 
 function renderScheduledList(){
@@ -5047,9 +5107,16 @@ function saveEditScheduled(){
   const newSms=document.getElementById('editSchedSms')?.value?.trim();
   if(newSms)s.smsText=newSms;
   localStorage.setItem('familyring_scheduled',JSON.stringify(all));
+  if(s.server&&s.serverScheduleId){
+    const cu=getCloudUrl();
+    fetch(cu+'/api/schedule/'+s.serverScheduleId,{method:'PUT',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({scheduledFor:dt.toISOString(),smsText:s.smsText})})
+      .then(r=>r.json()).then(d=>{if(!d.ok)showToast('⚠ Server did not accept the change: '+(d.error||''),6000);})
+      .catch(()=>showToast('⚠ Could not reach the server to update the time',6000));
+  }
   // Re-arm timer
   const msUntil=dt-new Date();
-  if(msUntil>0&&msUntil<7*24*60*60*1000) setTimeout(()=>fireScheduledBroadcast(id),msUntil);
+  if(!s.server&&msUntil>0&&msUntil<7*24*60*60*1000) setTimeout(()=>fireScheduledBroadcast(id),msUntil);
   closeModal('editScheduledModal');
   showToast('✅ Rescheduled for '+dt.toLocaleString(undefined,{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}));
   openScheduledModal();
@@ -5062,6 +5129,9 @@ function cancelScheduled(){
   const s=all.find(x=>x.id===id);
   if(s)s.status='cancelled';
   localStorage.setItem('familyring_scheduled',JSON.stringify(all));
+  if(s&&s.server&&s.serverScheduleId){
+    fetch(getCloudUrl()+'/api/schedule/'+s.serverScheduleId,{method:'DELETE'}).catch(()=>showToast('⚠ Could not reach the server to cancel',6000));
+  }
   closeModal('editScheduledModal');
   showToast('Scheduled broadcast cancelled.');
   openScheduledModal();
@@ -5322,6 +5392,7 @@ function installPWA() {
 window.addEventListener('appinstalled', () => {
   document.getElementById('installBanner').style.display = 'none';
 });
+</script>
 
 
 <!-- SCHEDULED BROADCASTS MODAL -->
