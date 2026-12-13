@@ -1605,12 +1605,21 @@ function saveContact(keepOpen){
     showToast(editingId?'Contact updated.':'✅ Contact added.');
   }
 }
-function handleImport(e){const file=e.target.files[0];if(!file)return;const r=new FileReader();r.onload=ev=>{const before=contacts.length;if(file.name.endsWith('.vcf'))importVcf(ev.target.result);else importCsv(ev.target.result);const added=contacts.length-before;
+function decodeImportText(buf){
+  // Hebrew-safe: UTF-8 (with/without BOM), UTF-16, else Windows-1255 (Excel/Windows Hebrew CSV)
+  const u=new Uint8Array(buf);
+  if(u[0]===0xFF&&u[1]===0xFE)return new TextDecoder('utf-16le').decode(u);
+  if(u[0]===0xFE&&u[1]===0xFF)return new TextDecoder('utf-16be').decode(u);
+  try{return new TextDecoder('utf-8',{fatal:true}).decode(u).replace(/^\uFEFF/,'');}catch(e){}
+  try{return new TextDecoder('windows-1255').decode(u);}catch(e){}
+  return new TextDecoder('utf-8').decode(u);
+}
+function handleImport(e){const file=e.target.files[0];if(!file)return;const r=new FileReader();r.onload=ev0=>{const ev={target:{result:decodeImportText(ev0.target.result)}};const before=contacts.length;if(file.name.endsWith('.vcf'))importVcf(ev.target.result);else importCsv(ev.target.result);const added=contacts.length-before;
       const newlyAdded=contacts.slice(before);
       const groups=[...new Set(newlyAdded.flatMap(c=>c.allGroups||[c.group]).filter(g=>g&&g!=='All'))];
       const withGroup=newlyAdded.filter(c=>c.group&&c.group!=='All').length;
       closeModal('importModal');
-      showToast('✅ Imported '+added+' contact'+(added!==1?'s':'')+(groups.length?' · Groups: '+groups.join(', '):'')+' ('+withGroup+' assigned to groups)',6000);};r.readAsText(file);}
+      showToast('✅ Imported '+added+' contact'+(added!==1?'s':'')+(groups.length?' · Groups: '+groups.join(', '):'')+' ('+withGroup+' assigned to groups)',6000);};r.readAsArrayBuffer(file);}
 function importCsv(text){
   text=text.replace(/\r\n/g,'\n').replace(/\r/g,'\n');
   function parseLine(line){const cols=[];let f='',inQ=false;for(let i=0;i<=line.length;i++){const ch=i<line.length?line[i]:',';if(inQ){if(ch==='"'&&line[i+1]==='"'){f+='"';i++;}else if(ch==='"'){inQ=false;}else{f+=ch;}}else{if(ch==='"'){inQ=true;}else if(ch===','){cols.push(f.trim());f='';}else{f+=ch;}}}return cols;}
@@ -1697,7 +1706,7 @@ function exportContacts(){
     ]);
   });
   const csv=rows.map(function(r){return r.join(',');}).join('\n');
-  const blob=new Blob([csv],{type:'text/csv'});
+  const blob=new Blob(['\uFEFF'+csv],{type:'text/csv;charset=utf-8'});
   const url=URL.createObjectURL(blob);
   const a=document.createElement('a');
   a.href=url;
