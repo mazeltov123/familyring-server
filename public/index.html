@@ -559,13 +559,13 @@ audio{display:none;}
   <h2>Import Contacts</h2>
   <div class="import-area" onclick="document.getElementById('csvFile').click()">
     <div class="icon">📋</div>
-    <p><strong>Upload a CSV file</strong><br>Supports: Name, Phone, Relationship, Group<br>
+    <p><strong>Upload an Excel (.xlsx), CSV or VCF file</strong><br>Supports: Name, Phone, Relationship, Group<br>
     <span style="font-size:0.75rem;color:var(--muted)">Supports: first_name, last_name, phone_number, groups columns. Multiple groups per contact: use semicolons (e.g. "3641; Emergency List"). Groups created automatically.</span></p>
   </div>
   <div style="background:var(--warm);border-radius:8px;padding:8px 12px;font-size:0.75rem;color:var(--muted);margin-bottom:10px;font-family:monospace">
     Mom,+12125550101,Mother,Parents<br>Uncle Rick,+16465550201,Uncle,Mom's Side
   </div>
-  <input type="file" id="csvFile" accept=".csv,.vcf" style="display:none" onchange="handleImport(event)">
+  <input type="file" id="csvFile" accept=".csv,.vcf,.xlsx" style="display:none" onchange="handleImport(event)">
   <div class="modal-actions">
     <button class="btn btn-outline" style="flex:1" onclick="closeModal('importModal')">Cancel</button>
     <button class="btn btn-outline" style="flex:none;color:var(--red);border-color:var(--red)" onclick="clearAndImport()">Clear &amp; Import</button>
@@ -1614,7 +1614,56 @@ function decodeImportText(buf){
   try{return new TextDecoder('windows-1255').decode(u);}catch(e){}
   return new TextDecoder('utf-8').decode(u);
 }
-function handleImport(e){const file=e.target.files[0];if(!file)return;const r=new FileReader();r.onload=ev0=>{const ev={target:{result:decodeImportText(ev0.target.result)}};const before=contacts.length;if(file.name.endsWith('.vcf'))importVcf(ev.target.result);else importCsv(ev.target.result);const added=contacts.length-before;
+
+// ---- Excel (.xlsx) reader: no libraries; uses built-in zip inflate ----
+async function _inflateRaw(u8){const ds=new DecompressionStream('deflate-raw');const w=ds.writable.getWriter();w.write(u8);w.close();return new Uint8Array(await new Response(ds.readable).arrayBuffer());}
+async function _unzip(buf){
+  const u=new Uint8Array(buf),dv=new DataView(buf),files={};
+  let e=u.length-22;while(e>=0&&dv.getUint32(e,true)!==0x06054b50)e--;
+  if(e<0)throw new Error('not an .xlsx file (old .xls? save as .xlsx or .csv)');
+  const n=dv.getUint16(e+10,true);let p=dv.getUint32(e+16,true);
+  for(let i=0;i<n;i++){
+    const method=dv.getUint16(p+10,true),csize=dv.getUint32(p+20,true),nl=dv.getUint16(p+28,true),xl=dv.getUint16(p+30,true),cl=dv.getUint16(p+32,true),off=dv.getUint32(p+42,true);
+    const name=new TextDecoder().decode(u.subarray(p+46,p+46+nl));
+    files[name]={method,csize,off};p+=46+nl+xl+cl;
+  }
+  return {u,dv,files};
+}
+async function _zipRead(z,name){
+  const f=z.files[name];if(!f)return null;
+  const o=f.off,nl=z.dv.getUint16(o+26,true),xl=z.dv.getUint16(o+28,true),start=o+30+nl+xl;
+  const data=z.u.subarray(start,start+f.csize);
+  const out=f.method===0?data:await _inflateRaw(data);
+  return new TextDecoder('utf-8').decode(out);
+}
+function _colIdx(ref){let c=0;const m=/^[A-Z]+/.exec(ref)[0];for(const ch of m)c=c*26+ch.charCodeAt(0)-64;return c-1;}
+async function xlsxToCsv(buf){
+  if(typeof DecompressionStream==='undefined')throw new Error('this browser cannot read .xlsx — save as CSV');
+  const z=await _unzip(buf),dp=new DOMParser();
+  const ssXml=await _zipRead(z,'xl/sharedStrings.xml');
+  const shared=[];
+  if(ssXml){dp.parseFromString(ssXml,'application/xml').querySelectorAll('si').forEach(si=>{shared.push([...si.querySelectorAll('t')].map(t=>t.textContent).join(''));});}
+  let sheetName='xl/worksheets/sheet1.xml';
+  if(!z.files[sheetName]){sheetName=Object.keys(z.files).filter(k=>/^xl\/worksheets\/sheet\d+\.xml$/.test(k)).sort()[0];}
+  const sx=sheetName&&await _zipRead(z,sheetName);
+  if(!sx)throw new Error('no worksheet found');
+  const rows=[];
+  dp.parseFromString(sx,'application/xml').querySelectorAll('sheetData > row').forEach(r=>{
+    const row=[];
+    r.querySelectorAll('c').forEach(c=>{
+      const ref=c.getAttribute('r'),t=c.getAttribute('t');let v='';
+      if(t==='inlineStr')v=[...c.querySelectorAll('t')].map(x=>x.textContent).join('');
+      else{const ve=c.querySelector('v');v=ve?ve.textContent:'';if(t==='s')v=shared[parseInt(v,10)]||'';}
+      const idx=ref?_colIdx(ref):row.length;while(row.length<idx)row.push('');row[idx]=v;
+    });
+    rows.push(row);
+  });
+  return rows.filter(r=>r.some(x=>String(x).trim())).map(r=>r.map(v=>{v=String(v);
+    // phone numbers stored as numbers lose the leading +; Excel may give 1.7185551234E10
+    if(/^\d+(\.\d+)?E\+?\d+$/i.test(v))v=Number(v).toFixed(0);
+    return '"'+v.replace(/"/g,'""')+'"';}).join(',')).join('\n');
+}
+function handleImport(e){const file=e.target.files[0];if(!file)return;const r=new FileReader();r.onload=async ev0=>{let txt;try{txt=/\.xlsx$/i.test(file.name)?await xlsxToCsv(ev0.target.result):decodeImportText(ev0.target.result);}catch(err){showToast('❌ Could not read file: '+err.message,7000);return;}const ev={target:{result:txt}};const before=contacts.length;if(file.name.endsWith('.vcf'))importVcf(ev.target.result);else importCsv(ev.target.result);const added=contacts.length-before;
       const newlyAdded=contacts.slice(before);
       const groups=[...new Set(newlyAdded.flatMap(c=>c.allGroups||[c.group]).filter(g=>g&&g!=='All'))];
       const withGroup=newlyAdded.filter(c=>c.group&&c.group!=='All').length;
