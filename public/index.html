@@ -613,7 +613,7 @@ audio{display:none;}
       <option value="">Add to group…</option>
     </select>
     <button onclick="cmMoveGroup()" style="padding:5px 12px;background:var(--green);color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:0.82rem;font-family:'DM Sans',sans-serif;font-weight:600">Move</button>
-    <button onclick="cmDeleteSelected()" style="padding:5px 12px;background:var(--red);color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:0.82rem;font-family:'DM Sans',sans-serif;font-weight:600">🗑 Delete</button>
+    <button id="cmDeleteBtn" onclick="cmDeleteSelected()" style="padding:5px 12px;background:var(--red);color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:0.82rem;font-family:'DM Sans',sans-serif;font-weight:600">🗑 Delete</button>
   </div>
   <!-- Old bulk bar kept for compatibility -->
   <div id="bulkBar" style="display:none">
@@ -1760,7 +1760,17 @@ function cmToggleAll(){
 
 function cmDeleteSelected(){
   if(!_cmSelectedIds.size)return;
-  if(!confirm('Delete '+_cmSelectedIds.size+' contacts? This cannot be undone.'))return;
+  // two-tap confirm (browser confirm() does not show inside the Android app)
+  const dbtn=document.getElementById('cmDeleteBtn');
+  if(!window._cmDelArmed){
+    window._cmDelArmed=true;
+    if(dbtn)dbtn.textContent='⚠ Tap again to delete '+_cmSelectedIds.size;
+    clearTimeout(window._cmDelT);
+    window._cmDelT=setTimeout(()=>{window._cmDelArmed=false;const b=document.getElementById('cmDeleteBtn');if(b)b.textContent='🗑 Delete';},4000);
+    return;
+  }
+  window._cmDelArmed=false;clearTimeout(window._cmDelT);
+  if(dbtn)dbtn.textContent='🗑 Delete';
   contacts=contacts.filter(ct=>!_cmSelectedIds.has(ct.id));
   _cmSelectedIds.clear();
   save();
