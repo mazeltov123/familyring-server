@@ -1160,7 +1160,7 @@ let activeGroup='All',selectedIds=new Set(),editingId=null;
 let telnyxClient=null,activeCall=null,incomingCall=null;
 let callingSession=false,callQueue=[],currentIdx=0,callStatuses={};
 let isMuted=false,timerIv=null,timerSec=0,currentAudioEl=null;
-let broadcastSelectedGroup='all',broadcastSelectedAudioId=null,cmSelected=new Set();
+let bcastGroups=new Set();let broadcastSelectedGroup='all',broadcastSelectedAudioId=null,cmSelected=new Set();
 
 function save(){localStorage.setItem('familyring_v2',JSON.stringify(contacts));}
 
@@ -2068,7 +2068,7 @@ function setBcastType(type){
 }
 function openBroadcastModal(){
   try{
-    broadcastSelectedGroup='all';broadcastSelectedAudioId=null;bcastTiming='now';bcastType='voice';
+    broadcastSelectedGroup='all';bcastGroups=new Set();broadcastSelectedAudioId=null;bcastTiming='now';bcastType='voice';
     bcastSelectedIds=new Set();
     // Start with nothing selected — user picks group or individuals
     renderBroadcastGroups();
@@ -2116,6 +2116,8 @@ function updateSchedPreview(){
   el.style.color='var(--charcoal)';
 }
 let bcastSelectedIds=new Set();
+function bcastBase(){return bcastGroups.size?contacts.filter(c=>{for(const g of bcastGroups)if(contactInGroup(c,g))return true;return false;}):contacts;}
+function bcastGroupLabel(){return bcastGroups.size?[...bcastGroups].join(', '):'all';}
 
 function renderBroadcastGroups(){
   const cg=JSON.parse(localStorage.getItem('familyring_groups')||'[]');
@@ -2129,7 +2131,7 @@ function renderBroadcastGroups(){
   groups.forEach(g=>{
     const label=g==='all'?'All':g;
     const count=g==='all'?contacts.length:(gcount[g]||0);
-    const sel=broadcastSelectedGroup===g;
+    const sel=g==='all'?bcastGroups.size===0:bcastGroups.has(g);
     const btn=document.createElement('button');
     btn.textContent=label+' ('+count+')';
     btn.onclick=()=>selectBroadcastGroup(g);
@@ -2140,17 +2142,23 @@ function renderBroadcastGroups(){
 }
 
 function selectBroadcastGroup(g){
-  broadcastSelectedGroup=g;
-  // Just filter the view — don't auto-select contacts
+  if(g==='all'){bcastGroups=new Set();}
+  else if(bcastGroups.has(g)){
+    bcastGroups.delete(g);
+    // un-select members of this group unless they belong to another chosen group
+    contacts.forEach(c=>{if(contactInGroup(c,g)){let keep=false;for(const o of bcastGroups)if(contactInGroup(c,o)){keep=true;break;}if(!keep)bcastSelectedIds.delete(c.id);}});
+  } else {
+    bcastGroups.add(g);
+    contacts.forEach(c=>{if(contactInGroup(c,g))bcastSelectedIds.add(c.id);});
+  }
+  broadcastSelectedGroup=bcastGroupLabel();
   renderBroadcastGroups();
-  renderBcastContactGrid();
   updateBroadcastSummary();
 }
 
 function renderBcastContactGrid(){
   const q=(document.getElementById('bcastContactSearch')?.value||'').trim().toLowerCase();
-  const filtered=broadcastSelectedGroup==='all'
-    ?contacts:contacts.filter(ct=>contactInGroup(ct,broadcastSelectedGroup));
+  const filtered=bcastBase();
   const list=q?filtered.filter(ct=>ct.name.toLowerCase().includes(q)||ct.phone.includes(q)):filtered;
   const grid=document.getElementById('bcastContactGrid');
   if(!grid)return;
@@ -2194,7 +2202,7 @@ function renderBcastContactGrid(){
   // Update Select All button
   const saBtn=document.getElementById('bcastSelectAllBtn');
   if(saBtn){
-    const base=broadcastSelectedGroup==='all'?contacts:contacts.filter(c=>contactInGroup(c,broadcastSelectedGroup));
+    const base=bcastBase();
     const allSel=base.length>0&&base.every(ct=>bcastSelectedIds.has(ct.id));
     saBtn.textContent=allSel?'Deselect All':'Select All';
   }
@@ -2224,14 +2232,14 @@ function toggleBcastContact(id){
 
 function bcastSelectAll(){
   const q=(document.getElementById('bcastContactSearch')?.value||'').trim().toLowerCase();
-  const base=broadcastSelectedGroup==='all'?contacts:contacts.filter(c=>contactInGroup(c,broadcastSelectedGroup));
+  const base=bcastBase();
   const list=q?base.filter(c=>c.name.toLowerCase().includes(q)||c.phone.includes(q)):base;
   list.forEach(c=>bcastSelectedIds.add(c.id));
   renderBcastContactGrid();updateBroadcastSummary();
 }
 
 function bcastClearAll(){
-  const base=broadcastSelectedGroup==='all'?contacts:contacts.filter(c=>contactInGroup(c,broadcastSelectedGroup));
+  const base=bcastBase();
   base.forEach(c=>bcastSelectedIds.delete(c.id));
   renderBcastContactGrid();updateBroadcastSummary();
 }
@@ -2283,7 +2291,7 @@ function executeBroadcast(){
     const cpm=parseInt(document.getElementById('bcastCallsPerMin')?.value)||12;
     closeModal('broadcastModal');
     showToast('⏳ Scheduling on the server…',3000);
-    scheduleOnServer({audio,recips,sendTimes,smsText,bcastType:bcastType,group:broadcastSelectedGroup,cpm,cloudUrl});
+    scheduleOnServer({audio,recips,sendTimes,smsText,bcastType:bcastType,group:bcastGroupLabel(),cpm,cloudUrl});
   } else {
     closeModal('broadcastModal');
     const cloudUrl=getCloudUrl();
