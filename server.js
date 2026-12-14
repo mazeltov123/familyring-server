@@ -61,7 +61,7 @@ function saveData() {
       contacts: DATA.contacts,
       audioLib: DATA.audioLib,
       ivrSettings: DATA.ivrSettings,
-      scheduled: DATA.scheduled.filter(s=>s.status==='pending'),
+      scheduled: DATA.scheduled.filter(s=>s.status==='pending' || Date.now()-new Date(s.scheduledFor).getTime() < 7*86400000),
       inboundSms: DATA.inboundSms.slice(-200),
       tasks: DATA.tasks,
       broadcasts: DATA.broadcasts.slice(-300),
@@ -409,14 +409,19 @@ async function handleInbound(type, payload, ccid, state) {
     const url = payload?.recording_urls?.mp3 || payload?.public_recording_urls?.mp3 || '';
     console.log(`[IVR] Recording saved: ${url} step: ${state.step}`);
     if (state.step === 'recording_voicemail') {
-      DATA.voicemails.push({id:uid(),from:caller,name:matchName(caller),recordingUrl:url,date:new Date().toISOString()});
+      const vm0 = {id:uid(),from:caller,name:matchName(caller),recordingUrl:url,date:new Date().toISOString()};
+      DATA.voicemails.push(vm0);
       saveData();
+      notifyAdmin(voicemailAlertText('voicemail',caller,matchName(caller))).catch(()=>{});
+      emailVoicemail(vm0);
       await cmd(ccid,'speak',{payload:'Thank you. Message saved. Goodbye.',voice:'female',language:'en-US',
         client_state:enc({mode:'inbound_ivr',step:'record_saved',callerPhone:caller})});
     } else if (state.step === 'recording_announcement') {
       const vm = {id:uid(),kind:'announcement',from:caller,name:matchName(caller),recordingUrl:url,date:new Date().toISOString()};
       DATA.voicemails.push(vm);
       saveData();
+      notifyAdmin(voicemailAlertText('announcement',caller,vm.name)).catch(()=>{});
+      emailVoicemail(vm);
       saveRecordingAsAudio(vm).catch(e=>console.error('[ANN] copy failed:',e.message)); // keep our own copy (Telnyx links expire)
       await cmd(ccid,'speak',{payload:'Thank you. Your announcement was saved. Goodbye.',voice:'female',language:'en-US',
         client_state:enc({mode:'inbound_ivr',step:'record_saved',callerPhone:caller})});
@@ -529,6 +534,104 @@ app.post('/ivr/incoming', async (req,res) => {
     else await handleOutbound(type,payload,ccid,state);
   } catch(e) { console.error('Handler error:',e.message,e.stack?.slice(0,300)); }
 });
+
+
+// ---- Admin alerts: text the admin when a caller leaves a voicemail / announcement ----
+function adminPhones() {
+  const raw = (DATA.ivrSettings.adminPhone || process.env.ADMIN_PHONE || '');
+  return String(raw).split(/[,;\n]/).map(x => x.trim()).filter(Boolean).map(normalizePhone).filter(Boolean);
+}
+async function notifyAdmin(text) {
+  const phones = adminPhones();
+  if (!phones.length) { console.log('[ADMIN] no admin phone set — skipping alert'); return {sent:0}; }
+  let sent = 0;
+  for (const to of phones) {
+    try {
+      const r = await fetch('https://api.telnyx.com/v2/messages', {
+        method:'POST',
+        headers:{'Authorization':`Bearer ${TELNYX_API_KEY}`,'Content-Type':'application/json'},
+        body: JSON.stringify({from:TELNYX_FROM,to,text}),
+      });
+      if (r.ok) { sent++; console.log(`[ADMIN] alert sent to ${to}`); }
+      else console.error(`[ADMIN] alert to ${to} failed: ${(await r.text()).slice(0,150)}`);
+    } catch(e) { console.error('[ADMIN] alert error:', e.message); }
+  }
+  return {sent};
+}
+function voicemailAlertText(kind, caller, name) {
+  const who = name && name !== caller ? `${name} (${caller})` : (caller || 'unknown caller');
+  const label = kind === 'announcement' ? '📢 New announcement recorded (option 3)' : '📞 New voicemail (option 2)';
+  return `FamilyRing: ${label} from ${who}. Open the app → IVR → Voicemails to listen.` + (SERVER_URL ? ` ${SERVER_URL}/app` : '');
+}
+
+// ---- Admin e-mail (with the recording attached) via Resend's web API (SMTP is often blocked on cloud hosts) ----
+const RESEND_API_KEY = process.env.RESEND_API_KEY || '';
+const RESEND_API_URL = process.env.RESEND_API_URL || 'https://api.resend.com/emails';
+const RESEND_FROM    = process.env.RESEND_FROM || 'FamilyRing <onboarding@resend.dev>';
+function adminEmails() {
+  const raw = DATA.ivrSettings.adminEmail || process.env.ADMIN_EMAIL || '';
+  return String(raw).split(/[,;\s]+/).map(x => x.trim()).filter(x => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+}
+async function fetchRecordingBuffer(vm) {
+  const local = vm.audioId && getAudio(vm.audioId)?.data;
+  if (local) return Buffer.from(String(local).split(',')[1] || '', 'base64');
+  if (!vm.recordingUrl) return null;
+  const r = await fetch(vm.recordingUrl, { headers: vm.recordingUrl.includes('api.telnyx.com') ? {'Authorization': `Bearer ${TELNYX_API_KEY}`} : {} });
+  if (!r.ok) throw new Error('recording download HTTP ' + r.status);
+  return Buffer.from(await r.arrayBuffer());
+}
+async function sendAdminEmail(subject, text, attachment) {
+  const to = adminEmails();
+  if (!to.length) return { sent: 0, reason: 'no admin email set' };
+  if (!RESEND_API_KEY) { console.log('[ADMIN] e-mail skipped: RESEND_API_KEY not set'); return { sent: 0, reason: 'RESEND_API_KEY not set on the server' }; }
+  const body = { from: RESEND_FROM, to, subject, text };
+  if (attachment) body.attachments = [{ filename: attachment.filename, content: attachment.buf.toString('base64') }];
+  try {
+    const r = await fetch(RESEND_API_URL, { method:'POST', headers:{'Authorization':`Bearer ${RESEND_API_KEY}`,'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    if (r.ok) { console.log(`[ADMIN] e-mail sent to ${to.join(', ')}${attachment?' (with recording)':''}`); return { sent: to.length }; }
+    const t = (await r.text()).slice(0, 200); console.error('[ADMIN] e-mail failed:', t); return { sent: 0, reason: t };
+  } catch (e) { console.error('[ADMIN] e-mail error:', e.message); return { sent: 0, reason: e.message }; }
+}
+async function emailVoicemail(vm) {
+  try {
+    const kind = vm.kind === 'announcement' ? 'announcement' : 'voicemail';
+    const who = vm.name && vm.name !== vm.from ? `${vm.name} (${vm.from})` : (vm.from || 'unknown caller');
+    const when = new Date(vm.date).toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' });
+    let attachment = null;
+    try {
+      const buf = await fetchRecordingBuffer(vm);
+      if (buf && buf.length) attachment = { filename: `${kind}-${(vm.name || vm.from || 'caller').replace(/[^\w.-]+/g,'_')}-${vm.date.slice(0,10)}.mp3`, buf };
+    } catch (e) { console.error('[ADMIN] could not attach recording:', e.message); }
+    const subject = `${kind === 'announcement' ? '📢 New announcement' : '📞 New voicemail'} from ${who}`;
+    const text = `${kind === 'announcement' ? 'An announcement (option 3)' : 'A voicemail (option 2)'} was recorded by ${who} on ${when} (New York time).\n` +
+      (attachment ? 'The recording is attached to this e-mail.\n' : 'The recording could not be attached — open the app to listen.\n') +
+      (SERVER_URL ? `\nOpen FamilyRing: ${SERVER_URL}/app\n` : '');
+    await sendAdminEmail(subject, text, attachment);
+  } catch (e) { console.error('[ADMIN] emailVoicemail error:', e.message); }
+}
+
+// Send one SMS text to a list of contacts (used by the SMS endpoint and scheduled sends)
+async function sendSmsToContacts(contacts, message) {
+  console.log(`💬 SMS broadcast to ${contacts.length} contacts`);
+  let sent = 0, failed = 0;
+  for (let i = 0; i < contacts.length; i++) {
+    const c = contacts[i];
+    if (!c.phone) continue;
+    if (i > 0) await sleep(500);
+    const phone = normalizePhone(c.phone);
+    try {
+      const r = await fetch('https://api.telnyx.com/v2/messages', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${TELNYX_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: TELNYX_FROM, to: phone, text: message }),
+      });
+      if (r.ok) { sent++; console.log(`  ✅ SMS ${i+1}/${contacts.length} ${c.name} (${phone})`); }
+      else { const t = await r.text(); console.error(`  ❌ SMS ${c.name}: ${t.slice(0,150)}`); failed++; }
+    } catch(e) { console.error(`  ❌ SMS ${c.name}: ${e.message}`); failed++; }
+  }
+  console.log(`💬 SMS done — sent: ${sent}, failed: ${failed}`);
+  return { sent, failed };
+}
 
 async function triggerBroadcast(audio, contacts, rsvp=null, existingId=null) {
   if (!contacts.length) return;
@@ -729,15 +832,26 @@ function startScheduler() {
     const now=new Date();
     const due=DATA.scheduled.filter(s=>s.status==='pending'&&new Date(s.scheduledFor)<=now);
     for (const s of due) {
-      console.log(`⏰ Firing: ${s.name}`);
-      s.status='fired';
-      const audio=getAudio(s.audioId);
-      const contacts=s.recipientIds?.length?DATA.contacts.filter(c=>s.recipientIds.includes(c.id)):DATA.contacts;
-      if (audio&&contacts.length) triggerBroadcast(audio,contacts).catch(console.error);
-      else console.error(`Missing audio or contacts for scheduled: ${s.id}`);
+      // never blast late: if the server was down and this is >30 min overdue, skip it
+      const lateMin=(now-new Date(s.scheduledFor))/60000;
+      if (lateMin>30) { s.status='missed'; s.note=`Skipped: ${Math.round(lateMin)} min overdue (server was offline)`; saveData(); console.error(`⏰ MISSED: ${s.name} (${Math.round(lateMin)} min late)`); continue; }
+      s.status='fired'; s.firedAt=new Date().toISOString();
+      saveData();                                   // mark first so a restart can't fire it twice
+      console.log(`⏰ Firing: ${s.name} [${s.bcastType||'voice'}]`);
+      // recipients: only the people chosen for this schedule (never "everyone" by accident)
+      const contacts=DATA.contacts.filter(c=>(s.recipientIds||[]).includes(c.id));
+      if (!contacts.length) { s.status='missed'; s.note='No matching contacts on server'; saveData(); console.error(`⏰ No contacts for scheduled ${s.id}`); continue; }
+      const type=s.bcastType||'voice';
+      if (s.callsPerMinute) DATA.ivrSettings.callsPerMinute=parseInt(s.callsPerMinute)||12;
+      if ((type==='sms'||type==='both') && s.smsText) sendSmsToContacts(contacts,s.smsText).catch(console.error);
+      if (type==='voice'||type==='both') {
+        const audio=getAudio(s.audioId);
+        if (audio) triggerBroadcast(audio,contacts).catch(console.error);
+        else { s.note='Audio not found on server'; saveData(); console.error(`⏰ Missing audio for scheduled ${s.id}`); }
+      }
     }
-  },60000);
-  console.log('⏰ Scheduler running (every 60s)');
+  },30000);
+  console.log('⏰ Scheduler running (every 30s)');
 }
 
 
@@ -877,7 +991,17 @@ app.post('/api/sync/ivr',(req,res)=>{
   if(req.body.press3Id!==undefined)DATA.ivrSettings.press3Id=req.body.press3Id;
   if(greetingId!==undefined)DATA.ivrSettings.greetingId=greetingId;
   if(line2Id!==undefined)DATA.ivrSettings.line2Id=line2Id;
+  if(req.body.adminPhone!==undefined)DATA.ivrSettings.adminPhone=String(req.body.adminPhone||'').slice(0,200);
+  if(req.body.adminEmail!==undefined)DATA.ivrSettings.adminEmail=String(req.body.adminEmail||'').slice(0,300);
   saveData();res.json({ok:true});});
+
+app.get('/api/admin-notify',(req,res)=>res.json({adminPhone:DATA.ivrSettings.adminPhone||process.env.ADMIN_PHONE||'',active:adminPhones().length>0,adminEmail:DATA.ivrSettings.adminEmail||process.env.ADMIN_EMAIL||'',emailActive:adminEmails().length>0&&!!RESEND_API_KEY,emailKeySet:!!RESEND_API_KEY}));
+app.post('/api/admin-notify/test',async(req,res)=>{
+  const out={sms:null,email:null};
+  if(adminPhones().length){const r=await notifyAdmin('FamilyRing: test alert ✅ — you will be texted like this when someone leaves a voicemail or announcement.');out.sms=r.sent>0?'sent':'failed';}
+  if(adminEmails().length){const r=await sendAdminEmail('FamilyRing test e-mail ✅','This is a test. Real alerts will arrive like this, with the recording attached.',null);out.email=r.sent>0?'sent':('failed: '+(r.reason||''));}
+  if(!out.sms&&!out.email)return res.status(400).json({error:'Save a phone number or e-mail first'});
+  res.json({ok:true,...out});});
 
 app.post('/api/audio/upload',(req,res)=>{
   const{name,data,type,isBroadcast,isGreeting,isLine2}=req.body;
@@ -1016,31 +1140,7 @@ app.post('/api/sms', async (req,res) => {
 
   res.json({ ok: true, sent: contacts.length, message: message.slice(0,50)+'…' });
 
-  // Fire SMS async
-  (async () => {
-    console.log(`💬 SMS broadcast to ${contacts.length} contacts`);
-    let sent = 0, failed = 0;
-    for (let i = 0; i < contacts.length; i++) {
-      const c = contacts[i];
-      if (!c.phone) continue;
-      if (i > 0) await sleep(500); // 500ms between SMS
-      const phone = normalizePhone(c.phone);
-      try {
-        const r = await fetch('https://api.telnyx.com/v2/messages', {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${TELNYX_API_KEY}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            from: TELNYX_FROM,
-            to: phone,
-            text: message,
-          }),
-        });
-        if (r.ok) { sent++; console.log(`  ✅ SMS ${i+1}/${contacts.length} ${c.name} (${phone})`); }
-        else { const t=await r.text(); console.error(`  ❌ SMS ${c.name}: ${t.slice(0,150)}`); failed++; }
-      } catch(e) { console.error(`  ❌ SMS ${c.name}: ${e.message}`); failed++; }
-    }
-    console.log(`💬 SMS done — sent: ${sent}, failed: ${failed}`);
-  })().catch(console.error);
+  sendSmsToContacts(contacts, message).catch(console.error);
 });
 
 // Task Reminders
@@ -1179,15 +1279,33 @@ app.delete('/api/tasks/:id',(req,res)=>{
 });
 
 app.post('/api/schedule',(req,res)=>{
-  const{audioId,recipientIds,scheduledFor,name}=req.body;
-  if(!audioId||!scheduledFor)return res.status(400).json({error:'audioId+scheduledFor required'});
-  const audio=DATA.audioLib.find(a=>a.id===audioId);
-  if(!audio)return res.status(404).json({error:'Audio not found'});
-  const entry={id:uid(),audioId,recipientIds:recipientIds||[],scheduledFor,name:name||audio.name,status:'pending',created:new Date().toISOString()};
+  const{audioId,recipientIds,scheduledFor,name,bcastType,smsText,callsPerMinute,repeatIndex,repeatTotal}=req.body;
+  const type=bcastType||'voice';
+  if(!scheduledFor||isNaN(new Date(scheduledFor)))return res.status(400).json({error:'valid scheduledFor required'});
+  if(!Array.isArray(recipientIds)||!recipientIds.length)return res.status(400).json({error:'recipientIds required'});
+  let audio=null;
+  if(type==='voice'||type==='both'){
+    if(!audioId)return res.status(400).json({error:'audioId required'});
+    audio=DATA.audioLib.find(a=>a.id===audioId);
+    if(!audio)return res.status(404).json({error:'Audio not found'});
+  }
+  if((type==='sms'||type==='both')&&!(smsText||'').trim())return res.status(400).json({error:'smsText required'});
+  const entry={id:uid(),audioId:audioId||null,recipientIds,scheduledFor:new Date(scheduledFor).toISOString(),
+    name:name||audio?.name||'SMS',bcastType:type,smsText:smsText||'',callsPerMinute:callsPerMinute||null,
+    repeatIndex:repeatIndex||1,repeatTotal:repeatTotal||1,status:'pending',created:new Date().toISOString()};
   DATA.scheduled.push(entry);
   saveData();
-  console.log(`⏰ Scheduled: "${entry.name}" for ${scheduledFor}`);
+  console.log(`⏰ Scheduled: "${entry.name}" [${type}] for ${entry.scheduledFor} → ${recipientIds.length} contacts`);
   res.json({ok:true,id:entry.id});});
+
+app.put('/api/schedule/:id',(req,res)=>{
+  const s=DATA.scheduled.find(x=>x.id===req.params.id);
+  if(!s)return res.status(404).json({error:'Not found'});
+  if(s.status!=='pending')return res.status(400).json({error:'Already '+s.status});
+  const{scheduledFor,smsText}=req.body;
+  if(scheduledFor){ if(isNaN(new Date(scheduledFor)))return res.status(400).json({error:'bad date'}); s.scheduledFor=new Date(scheduledFor).toISOString(); }
+  if(smsText!==undefined)s.smsText=smsText;
+  saveData();res.json({ok:true});});
 
 app.delete('/api/schedule/:id',(req,res)=>{
   const s=DATA.scheduled.find(x=>x.id===req.params.id);
