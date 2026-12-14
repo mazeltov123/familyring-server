@@ -233,7 +233,7 @@ async function saveRecordingAsAudio(vm) {
   if (!r.ok) throw new Error('download failed HTTP ' + r.status);
   const buf = Buffer.from(await r.arrayBuffer());
   const id = uid();
-  const when = new Date(vm.date).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+  const when = new Date(vm.date).toLocaleString('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
   const entry = { id, name: `Announcement ${vm.name || vm.from || ''} ${when}`.replace(/\s+/g,' ').trim(),
     data: 'data:audio/mpeg;base64,' + buf.toString('base64'), type: 'audio/mpeg',
     publicUrl: `${SERVER_URL}/api/audio/${id}`, isBroadcast: true, date: new Date().toLocaleDateString() };
@@ -242,6 +242,33 @@ async function saveRecordingAsAudio(vm) {
   saveData();
   console.log(`[ANN] Saved announcement audio (${Math.round(buf.length/1024)}KB) from ${vm.from}`);
   return entry;
+}
+
+// Start a caller recording and, at the same moment, text the "live alert" number
+async function startIvrRecording(ccid, step, caller) {
+  liveAlert(step, caller).catch(()=>{});   // fire-and-forget, never delays the caller
+  await cmd(ccid,'record_start',{format:'mp3',channels:'single',play_beep:true,max_length:180,timeout_secs:5,
+    client_state:enc({mode:'inbound_ivr',step,callerPhone:caller})});
+}
+function liveAlertPhones() {
+  const raw = DATA.ivrSettings.liveAlertPhone || process.env.LIVE_ALERT_PHONE || '';
+  return String(raw).split(/[,;\n]/).map(x=>x.trim()).filter(Boolean).map(normalizePhone).filter(Boolean);
+}
+async function liveAlert(step, caller) {
+  const phones = liveAlertPhones();
+  if (!phones.length) return;
+  const nm = matchName(caller);
+  const who = nm && nm !== caller ? `${nm} (${caller})` : (caller || 'an unknown caller');
+  const what = step === 'recording_announcement' ? 'an announcement (option 3)' : 'a voicemail (option 2)';
+  const text = `FamilyRing LIVE: ${who} is recording ${what} right now.`;
+  for (const to of phones) {
+    try {
+      const r = await fetch('https://api.telnyx.com/v2/messages',{method:'POST',
+        headers:{'Authorization':`Bearer ${TELNYX_API_KEY}`,'Content-Type':'application/json'},
+        body:JSON.stringify({from:TELNYX_FROM,to,text})});
+      console.log(r.ok?`[LIVE] alert sent to ${to}`:`[LIVE] alert to ${to} failed: ${(await r.text()).slice(0,120)}`);
+    } catch(e){ console.error('[LIVE] alert error:',e.message); }
+  }
 }
 
 async function handleInbound(type, payload, ccid, state) {
@@ -337,7 +364,7 @@ async function handleInbound(type, payload, ccid, state) {
     } else if (state.step === 'broadcast_review') {
       const d = (digits||'').replace('#','');
       if (d === '1') {
-        const audio = {id:uid(),name:'Inbound Broadcast '+new Date().toLocaleString(),publicUrl:state.recordingUrl,isBroadcast:true,date:new Date().toLocaleDateString()};
+        const audio = {id:uid(),name:'Inbound Broadcast '+new Date().toLocaleString('en-US',{timeZone:'America/New_York'}),publicUrl:state.recordingUrl,isBroadcast:true,date:new Date().toLocaleDateString()};
         DATA.audioLib.push(audio);saveData();
         await cmd(ccid,'speak',{payload:`Approved. Sending to all ${DATA.contacts.length} contacts. Thank you. Goodbye.`,
           voice:'female',language:'en-US',client_state:enc({mode:'inbound_ivr',step:'goodbye',callerPhone:caller})});
@@ -361,11 +388,9 @@ async function handleInbound(type, payload, ccid, state) {
           client_state:enc({mode:'inbound_ivr',step:'playing_broadcast',callerPhone:caller,broadcastIndex:idx,totalBroadcasts:list.length})});
       } else { await cmd(ccid,'hangup',{}); }
     } else if (step === 'record_prompt') {
-      await cmd(ccid,'record_start',{format:'mp3',channels:'single',play_beep:true,max_length:180,timeout_secs:5,
-        client_state:enc({mode:'inbound_ivr',step:'recording_voicemail',callerPhone:caller})});
+      await startIvrRecording(ccid,'recording_voicemail',caller);
     } else if (step === 'record_broadcast_prompt') {
-      await cmd(ccid,'record_start',{format:'mp3',channels:'single',play_beep:true,max_length:180,timeout_secs:5,
-        client_state:enc({mode:'inbound_ivr',step:'recording_announcement',callerPhone:caller})});
+      await startIvrRecording(ccid,'recording_announcement',caller);
     } else if (step === 'playback_before_review') {
       if (state.recordingUrl) {
         await cmd(ccid,'playback_start',{audio_url:state.recordingUrl,
@@ -381,8 +406,7 @@ async function handleInbound(type, payload, ccid, state) {
       await cmd(ccid,'speak',{payload:'Please record your message after the beep. Hang up when done.',voice:'female',language:'en-US',
         client_state:enc({mode:'inbound_ivr',step:'record_prompt',callerPhone:caller})});
     } else if (step === 'press3_playing') {
-      await cmd(ccid,'record_start',{format:'mp3',channels:'single',play_beep:true,max_length:180,timeout_secs:5,
-        client_state:enc({mode:'inbound_ivr',step:'recording_announcement',callerPhone:caller})});
+      await startIvrRecording(ccid,'recording_announcement',caller);
     } else if (step === 'playing_broadcast') {
       const callerNorm3=normalizePhone(caller);
       const callerBcastIds3=new Set(DATA.callLog.filter(cl=>cl.direction==='outbound'&&normalizePhone(cl.number)===callerNorm3).map(cl=>cl.broadcastId).filter(Boolean));
@@ -992,15 +1016,17 @@ app.post('/api/sync/ivr',(req,res)=>{
   if(greetingId!==undefined)DATA.ivrSettings.greetingId=greetingId;
   if(line2Id!==undefined)DATA.ivrSettings.line2Id=line2Id;
   if(req.body.adminPhone!==undefined)DATA.ivrSettings.adminPhone=String(req.body.adminPhone||'').slice(0,200);
+  if(req.body.liveAlertPhone!==undefined)DATA.ivrSettings.liveAlertPhone=String(req.body.liveAlertPhone||'').slice(0,200);
   if(req.body.adminEmail!==undefined)DATA.ivrSettings.adminEmail=String(req.body.adminEmail||'').slice(0,300);
   saveData();res.json({ok:true});});
 
-app.get('/api/admin-notify',(req,res)=>res.json({adminPhone:DATA.ivrSettings.adminPhone||process.env.ADMIN_PHONE||'',active:adminPhones().length>0,adminEmail:DATA.ivrSettings.adminEmail||process.env.ADMIN_EMAIL||'',emailActive:adminEmails().length>0&&!!RESEND_API_KEY,emailKeySet:!!RESEND_API_KEY}));
+app.get('/api/admin-notify',(req,res)=>res.json({adminPhone:DATA.ivrSettings.adminPhone||process.env.ADMIN_PHONE||'',active:adminPhones().length>0,adminEmail:DATA.ivrSettings.adminEmail||process.env.ADMIN_EMAIL||'',liveAlertPhone:DATA.ivrSettings.liveAlertPhone||process.env.LIVE_ALERT_PHONE||'',liveActive:liveAlertPhones().length>0,emailActive:adminEmails().length>0&&!!RESEND_API_KEY,emailKeySet:!!RESEND_API_KEY}));
 app.post('/api/admin-notify/test',async(req,res)=>{
   const out={sms:null,email:null};
   if(adminPhones().length){const r=await notifyAdmin('FamilyRing: test alert ✅ — you will be texted like this when someone leaves a voicemail or announcement.');out.sms=r.sent>0?'sent':'failed';}
+  if(liveAlertPhones().length){await liveAlert('recording_voicemail','+10000000000');out.live='sent (test)';}
   if(adminEmails().length){const r=await sendAdminEmail('FamilyRing test e-mail ✅','This is a test. Real alerts will arrive like this, with the recording attached.',null);out.email=r.sent>0?'sent':('failed: '+(r.reason||''));}
-  if(!out.sms&&!out.email)return res.status(400).json({error:'Save a phone number or e-mail first'});
+  if(!out.sms&&!out.email&&!out.live)return res.status(400).json({error:'Save a phone number or e-mail first'});
   res.json({ok:true,...out});});
 
 app.post('/api/audio/upload',(req,res)=>{
