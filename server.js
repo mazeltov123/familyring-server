@@ -254,20 +254,45 @@ function liveAlertPhones() {
   const raw = DATA.ivrSettings.liveAlertPhone || process.env.LIVE_ALERT_PHONE || '';
   return String(raw).split(/[,;\n]/).map(x=>x.trim()).filter(Boolean).map(normalizePhone).filter(Boolean);
 }
-async function liveAlert(step, caller) {
+function liveAlertMethod() { return DATA.ivrSettings.liveAlertMethod || process.env.LIVE_ALERT_METHOD || 'call'; }
+function spokenNumber(n) { return String(n||'').replace(/\D/g,'').replace(/^1(\d{10})$/,'$1').split('').join(' '); }
+async function liveAlert(step, caller, test=false) {
   const phones = liveAlertPhones();
   if (!phones.length) return;
-  const nm = matchName(caller);
-  const who = nm && nm !== caller ? `${nm} (${caller})` : (caller || 'an unknown caller');
-  const what = step === 'recording_announcement' ? 'an announcement (option 3)' : 'a voicemail (option 2)';
-  const text = `FamilyRing LIVE: ${who} is recording ${what} right now.`;
+  const method = liveAlertMethod();
+  const nm = test ? '' : matchName(caller);
+  const known = nm && nm !== caller;
+  const what = step === 'recording_announcement' ? 'an announcement on option 3' : 'a voicemail on option 2';
+  const who = known ? `${nm} (${caller})` : (caller || 'an unknown caller');
+  const smsText = test ? 'FamilyRing LIVE test: this is how the live alert will reach you.' : `FamilyRing LIVE: ${who} is recording ${what} right now.`;
+  const spoken = test ? 'This is a test of your Family Ring live alert. Goodbye.'
+    : `Family Ring alert. ${known ? nm : 'A caller, number ' + spokenNumber(caller)}, is recording ${what} right now. Goodbye.`;
   for (const to of phones) {
-    try {
-      const r = await fetch('https://api.telnyx.com/v2/messages',{method:'POST',
-        headers:{'Authorization':`Bearer ${TELNYX_API_KEY}`,'Content-Type':'application/json'},
-        body:JSON.stringify({from:TELNYX_FROM,to,text})});
-      console.log(r.ok?`[LIVE] alert sent to ${to}`:`[LIVE] alert to ${to} failed: ${(await r.text()).slice(0,120)}`);
-    } catch(e){ console.error('[LIVE] alert error:',e.message); }
+    if (method === 'sms' || method === 'both') {
+      try {
+        const r = await fetch('https://api.telnyx.com/v2/messages',{method:'POST',
+          headers:{'Authorization':`Bearer ${TELNYX_API_KEY}`,'Content-Type':'application/json'},
+          body:JSON.stringify({from:TELNYX_FROM,to,text:smsText})});
+        console.log(r.ok?`[LIVE] text sent to ${to}`:`[LIVE] text to ${to} failed: ${(await r.text()).slice(0,120)}`);
+      } catch(e){ console.error('[LIVE] text error:',e.message); }
+    }
+    if (method === 'call' || method === 'both') {
+      try {
+        const r = await fetch('https://api.telnyx.com/v2/calls',{method:'POST',
+          headers:{'Authorization':`Bearer ${TELNYX_API_KEY}`,'Content-Type':'application/json'},
+          body:JSON.stringify({connection_id:TELNYX_CONN_ID,to,from:TELNYX_FROM,
+            client_state:enc({mode:'live_alert',payload:spoken}),timeout_secs:30})});
+        console.log(r.ok?`[LIVE] calling ${to}`:`[LIVE] call to ${to} failed: ${(await r.text()).slice(0,120)}`);
+      } catch(e){ console.error('[LIVE] call error:',e.message); }
+    }
+  }
+}
+// Webhook events for the outbound "live alert" call: speak the alert (twice), then hang up
+async function handleLiveAlertCall(type, ccid, state) {
+  if (type === 'call.answered') {
+    await cmd(ccid,'speak',{payload:state.payload,voice:'female',language:'en-US',client_state:enc({mode:'live_alert',payload:state.payload,done:1})});
+  } else if (type === 'call.speak.ended') {
+    await cmd(ccid,'hangup',{});
   }
 }
 
@@ -554,7 +579,8 @@ app.post('/ivr/incoming', async (req,res) => {
   console.log(`[EVT] ${type} | dir=${dir||'?'} | mode=${state.mode||'out'} | step=${state.step||'-'}`);
   if (!ccid) { console.log('Missing ccid, body:', JSON.stringify(req.body).slice(0,200)); return; }
   try {
-    if (dir==='incoming'||state.mode==='inbound_ivr') await handleInbound(type,payload,ccid,state);
+    if (state.mode==='live_alert') await handleLiveAlertCall(type,ccid,state);
+    else if (dir==='incoming'||state.mode==='inbound_ivr') await handleInbound(type,payload,ccid,state);
     else await handleOutbound(type,payload,ccid,state);
   } catch(e) { console.error('Handler error:',e.message,e.stack?.slice(0,300)); }
 });
@@ -1017,14 +1043,15 @@ app.post('/api/sync/ivr',(req,res)=>{
   if(line2Id!==undefined)DATA.ivrSettings.line2Id=line2Id;
   if(req.body.adminPhone!==undefined)DATA.ivrSettings.adminPhone=String(req.body.adminPhone||'').slice(0,200);
   if(req.body.liveAlertPhone!==undefined)DATA.ivrSettings.liveAlertPhone=String(req.body.liveAlertPhone||'').slice(0,200);
+  if(['sms','call','both'].includes(req.body.liveAlertMethod))DATA.ivrSettings.liveAlertMethod=req.body.liveAlertMethod;
   if(req.body.adminEmail!==undefined)DATA.ivrSettings.adminEmail=String(req.body.adminEmail||'').slice(0,300);
   saveData();res.json({ok:true});});
 
-app.get('/api/admin-notify',(req,res)=>res.json({adminPhone:DATA.ivrSettings.adminPhone||process.env.ADMIN_PHONE||'',active:adminPhones().length>0,adminEmail:DATA.ivrSettings.adminEmail||process.env.ADMIN_EMAIL||'',liveAlertPhone:DATA.ivrSettings.liveAlertPhone||process.env.LIVE_ALERT_PHONE||'',liveActive:liveAlertPhones().length>0,emailActive:adminEmails().length>0&&!!RESEND_API_KEY,emailKeySet:!!RESEND_API_KEY}));
+app.get('/api/admin-notify',(req,res)=>res.json({adminPhone:DATA.ivrSettings.adminPhone||process.env.ADMIN_PHONE||'',active:adminPhones().length>0,adminEmail:DATA.ivrSettings.adminEmail||process.env.ADMIN_EMAIL||'',liveAlertPhone:DATA.ivrSettings.liveAlertPhone||process.env.LIVE_ALERT_PHONE||'',liveActive:liveAlertPhones().length>0,liveAlertMethod:liveAlertMethod(),emailActive:adminEmails().length>0&&!!RESEND_API_KEY,emailKeySet:!!RESEND_API_KEY}));
 app.post('/api/admin-notify/test',async(req,res)=>{
   const out={sms:null,email:null};
   if(adminPhones().length){const r=await notifyAdmin('FamilyRing: test alert ✅ — you will be texted like this when someone leaves a voicemail or announcement.');out.sms=r.sent>0?'sent':'failed';}
-  if(liveAlertPhones().length){await liveAlert('recording_voicemail','+10000000000');out.live='sent (test)';}
+  if(liveAlertPhones().length){await liveAlert('recording_voicemail','+10000000000',true);out.live=liveAlertMethod()==='sms'?'text sent':(liveAlertMethod()==='call'?'calling you':'text + call');}
   if(adminEmails().length){const r=await sendAdminEmail('FamilyRing test e-mail ✅','This is a test. Real alerts will arrive like this, with the recording attached.',null);out.email=r.sent>0?'sent':('failed: '+(r.reason||''));}
   if(!out.sms&&!out.email&&!out.live)return res.status(400).json({error:'Save a phone number or e-mail first'});
   res.json({ok:true,...out});});
