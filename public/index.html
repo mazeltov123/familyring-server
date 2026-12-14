@@ -735,6 +735,19 @@ audio{display:none;}
   <div id="ivrPinStatus" style="font-size:0.78rem;color:var(--muted);margin-top:6px"></div>
 </div>
 
+<div style="background:var(--warm);border-radius:12px;padding:14px;margin-bottom:12px">
+  <div style="font-weight:600;font-size:0.9rem;margin-bottom:6px">🔔 Notify me of new voicemails &amp; announcements</div>
+  <div style="font-size:0.78rem;color:var(--muted);margin-bottom:8px;line-height:1.5">You get a text message when someone leaves a voicemail (option 2) or records an announcement (option 3). Separate several numbers with commas.</div>
+  <div style="display:flex;gap:6px;flex-wrap:wrap">
+    <input type="tel" id="ivrAdminPhone" placeholder="+1 718 555 1234" style="flex:1;min-width:160px;padding:8px 12px;border:1.5px solid var(--border);border-radius:9px;font-size:0.9rem">
+    <button type="button" class="btn btn-primary btn-sm" onclick="saveAdminPhone()">Save</button>
+    <button type="button" class="btn btn-outline btn-sm" onclick="testAdminPhone()">Send test</button>
+  </div>
+  <div style="font-size:0.78rem;color:var(--muted);margin:10px 0 6px;line-height:1.5">📧 Also e-mail me the recording (attached as an MP3):</div>
+  <input type="email" id="ivrAdminEmail" placeholder="you@example.com" style="width:100%;box-sizing:border-box;padding:8px 12px;border:1.5px solid var(--border);border-radius:9px;font-size:0.9rem">
+  <div id="ivrAdminStatus" style="font-size:0.78rem;color:var(--muted);margin-top:6px"></div>
+</div>
+
 <!-- Group greetings & multi-group selector removed: one Main Greeting for every caller -->
 <div style="display:none">
 <div style="background:var(--warm);border-radius:12px;padding:14px;margin-bottom:12px">
@@ -2686,11 +2699,20 @@ function saveVoicemails(v){return bigSet('familyring_voicemails',JSON.stringify(
 let ivrState='idle';
 let ivrBroadcastIdx=0;
 let vmRecorder=null,vmChunks=[];
+function _adminStatus(t){const e=document.getElementById('ivrAdminStatus');if(e)e.textContent=t;}
+function loadAdminPhone(){const u=getCloudUrl();if(!u)return;fetch(u+'/api/admin-notify').then(r=>r.json()).then(d=>{const i=document.getElementById('ivrAdminPhone'),m=document.getElementById('ivrAdminEmail');if(i&&document.activeElement!==i)i.value=d.adminPhone||'';if(m&&document.activeElement!==m)m.value=d.adminEmail||'';
+  const parts=[d.active?'✅ Text alerts ON':'Text alerts off'];
+  if(d.adminEmail)parts.push(d.emailKeySet?'✅ E-mail alerts ON':'⚠ E-mail saved, but RESEND_API_KEY is not set on the server yet');else parts.push('E-mail alerts off');
+  _adminStatus(parts.join(' · '));}).catch(()=>{});}
+async function saveAdminPhone(){const u=getCloudUrl();if(!u){showToast('Connect to the cloud server first');return false;}const v=(document.getElementById('ivrAdminPhone').value||'').trim(),em=(document.getElementById('ivrAdminEmail').value||'').trim();
+  try{const r=await fetch(u+'/api/sync/ivr',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({adminPhone:v,adminEmail:em})});if(!r.ok)throw new Error('server '+r.status);showToast((v||em)?'✅ Alert settings saved':'Alerts turned off');loadAdminPhone();return true;}catch(e){showToast('❌ '+e.message);return false;}}
+async function testAdminPhone(){const u=getCloudUrl();if(!u)return;_adminStatus('⏳ Sending test…');try{if(!await saveAdminPhone())return;const r=await fetch(u+'/api/admin-notify/test',{method:'POST'});const d=await r.json();if(d.error){_adminStatus('❌ '+d.error);return;}_adminStatus('Test → text: '+(d.sms||'not set')+' · e-mail: '+(d.email||'not set'));}catch(e){_adminStatus('❌ '+e.message);}}
 function openIvrModal(){
   document.getElementById('ivrModal').classList.add('open');
   _bigStoreReady.then(function(){
     renderIvrStatus();
     renderIvrGroupGreetings();
+    loadAdminPhone();
     // Fetch voicemails from cloud server
     const cloudUrl=getCloudUrl();
     if(cloudUrl){
