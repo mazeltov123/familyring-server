@@ -1437,6 +1437,9 @@ app.get('/api/data',(req,res)=>res.json({contacts:DATA.contacts.length,
   audioLib:DATA.audioLib.map(a=>({id:a.id,name:a.name,publicUrl:a.publicUrl,isBroadcast:a.isBroadcast,isGreeting:a.isGreeting,isLine2:a.isLine2})),
   ivrSettings:{...DATA.ivrSettings,broadcastPin:'****'},broadcasts:DATA.broadcasts,voicemails:DATA.voicemails,scheduled:DATA.scheduled}));
 
+// Claude connector: lets Claude apps send texts through this Telnyx number (see mcp-sms.js)
+require('./mcp-sms')(app,{apiKey:TELNYX_API_KEY,from:TELNYX_FROM,normalizePhone});
+
 const PORT=process.env.PORT||3000;
 app.listen(PORT,()=>{
   console.log(`\n🚀 FamilyRing Server v4 on port ${PORT}`);
