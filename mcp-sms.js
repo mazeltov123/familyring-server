@@ -10,7 +10,7 @@
 module.exports = function mountSmsConnector(app, { apiKey, from, normalizePhone }) {
   const TOKEN = process.env.SMS_CONNECTOR_TOKEN || process.env.APP_TOKEN || '';
   if (!TOKEN) { console.warn('⚠️  SMS connector is OFF: set SMS_CONNECTOR_TOKEN (or APP_TOKEN).'); return; }
-
+ 
   const TOOLS = [{
     name: 'send_sms',
     description: 'Send one SMS text message from the FamilyRing Telnyx number. Really sends; the cost is billed per message by Telnyx.',
@@ -24,11 +24,11 @@ module.exports = function mountSmsConnector(app, { apiKey, from, normalizePhone 
       required: ['to', 'text']
     }
   }];
-
+ 
   const ok  = (id, result) => ({ jsonrpc: '2.0', id, result });
   const err = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
   const textResult = (obj, isError = false) => ({ content: [{ type: 'text', text: JSON.stringify(obj) }], structuredContent: obj, isError });
-
+ 
   async function sendSms({ to, text, from: f }) {
     to = normalizePhone(String(to || ''));
     text = String(text || '');
@@ -51,7 +51,7 @@ module.exports = function mountSmsConnector(app, { apiKey, from, normalizePhone 
     console.log(`  ✅ [MCP SMS] sent to ${to}`);
     return textResult({ id: body.data && body.data.id, to, status: (body.data && body.data.to && body.data.to[0] && body.data.to[0].status) || 'queued' });
   }
-
+ 
   async function handle(msg) {
     const { id, method, params } = msg || {};
     if (id === undefined || id === null) return null; // notification: no answer
@@ -70,9 +70,9 @@ module.exports = function mountSmsConnector(app, { apiKey, from, normalizePhone 
       return err(id, -32601, 'Method not found');
     } catch (e) { return ok(id, textResult({ error: e.message }, true)); }
   }
-
+ 
   app.post('/mcp/:token', async (req, res) => {
-    if (req.params.token !== TOKEN) return res.status(401).json({ error: 'unauthorized' });
+    if (req.params.token !== TOKEN) return res.status(404).json({ error: 'not found (check the secret code in the URL)' });
     const body = req.body;
     if (Array.isArray(body)) {
       const out = (await Promise.all(body.map(handle))).filter(Boolean);
@@ -81,7 +81,12 @@ module.exports = function mountSmsConnector(app, { apiKey, from, normalizePhone 
     const out = await handle(body);
     return out ? res.json(out) : res.status(202).end();
   });
-  app.get('/mcp/:token', (req, res) => res.status(405).set('Allow', 'POST').end());
+  // Open this address in a browser to check it: it says whether the code matches.
+  app.get('/mcp/:token', (req, res) => {
+    if (req.params.token !== TOKEN) return res.status(404).type('text').send('FamilyRing SMS: the secret code in this address does not match SMS_CONNECTOR_TOKEN.');
+    res.status(405).set('Allow', 'POST').type('text').send('FamilyRing SMS connector is working. Add this same address in Claude as a custom connector.' + (apiKey ? '' : ' WARNING: TELNYX_API_KEY is not set.'));
+  });
   app.delete('/mcp/:token', (req, res) => res.status(405).set('Allow', 'POST').end());
   console.log('💬 SMS connector ready at /mcp/<token>');
 };
+ 
