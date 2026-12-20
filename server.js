@@ -232,6 +232,7 @@ async function saveRecordingAsAudio(vm) {
   });
   if (!r.ok) throw new Error('download failed HTTP ' + r.status);
   const buf = Buffer.from(await r.arrayBuffer());
+  if (vm.discarded) return null;
   const id = uid();
   const when = new Date(vm.date).toLocaleString('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
   const entry = { id, name: `Announcement ${vm.name || vm.from || ''} ${when}`.replace(/\s+/g,' ').trim(),
@@ -247,7 +248,10 @@ async function saveRecordingAsAudio(vm) {
 // Start a caller recording and, at the same moment, text the "live alert" number
 async function startIvrRecording(ccid, step, caller) {
   liveAlert(step, caller).catch(()=>{});   // fire-and-forget, never delays the caller
-  await cmd(ccid,'record_start',{format:'mp3',channels:'single',play_beep:true,max_length:180,timeout_secs:5,
+  // Announcements (option 3): up to 3 minutes, and a pause of up to 10 s of silence will NOT end the recording
+  // (voicemails keep the shorter 5 s silence cut-off).
+  const isAnn = step === 'recording_announcement';
+  await cmd(ccid,'record_start',{format:'mp3',channels:'single',play_beep:true,max_length:180,timeout_secs:isAnn?10:5,
     client_state:enc({mode:'inbound_ivr',step,callerPhone:caller})});
 }
 function liveAlertPhones() {
@@ -364,7 +368,7 @@ async function handleInbound(type, payload, ccid, state) {
           await cmd(ccid,'playback_start',{audio_url:press3Audio.publicUrl,
             client_state:enc({mode:'inbound_ivr',step:'press3_playing',callerPhone:caller})});
         } else {
-          await cmd(ccid,'speak',{payload:'Record your announcement after the beep. Hang up when you are done.',
+          await cmd(ccid,'speak',{payload:'Record your announcement after the beep. You have up to three minutes. Hang up when you are done.',
             voice:'female',language:'en-US',client_state:enc({mode:'inbound_ivr',step:'record_broadcast_prompt',callerPhone:caller})});
         }
       } else { await cmd(ccid,'hangup',{}); }
@@ -384,6 +388,28 @@ async function handleInbound(type, payload, ccid, state) {
         await cmd(ccid,'gather_using_speak',{payload:'Incorrect PIN. Try again.',voice:'female',language:'en-US',
           minimum_digits:4,maximum_digits:8,inter_digit_timeout_secs:15,
           client_state:enc({mode:'inbound_ivr',step:'pin_entry',callerPhone:caller})});
+      }
+
+    } else if (state.step === 'ann_review_choice') {
+      const d = (digits||'').replace('#','');
+      if (d === '3') {
+        await cmd(ccid,'playback_start',{audio_url:state.recordingUrl,client_state:enc({...state,step:'ann_review_menu'})});
+      } else if (d === '2') {
+        // discard this take; the caller records a new one
+        const i = DATA.voicemails.findIndex(v => v.id === state.vmId);
+        if (i >= 0) {
+          const old = DATA.voicemails[i];
+          old.discarded = true;
+          if (old.audioId) DATA.audioLib = DATA.audioLib.filter(a => a.id !== old.audioId);
+          DATA.voicemails.splice(i,1);
+          saveData();
+          console.log(`[ANN] caller discarded take ${old.id}; re-recording`);
+        }
+        await cmd(ccid,'speak',{payload:'Okay. Record your announcement again after the beep.',voice:'female',language:'en-US',
+          client_state:enc({mode:'inbound_ivr',step:'record_broadcast_prompt',callerPhone:caller})});
+      } else {
+        await cmd(ccid,'speak',{payload:'Your announcement is saved. Thank you. Goodbye.',voice:'female',language:'en-US',
+          client_state:enc({mode:'inbound_ivr',step:'record_saved',callerPhone:caller})});
       }
 
     } else if (state.step === 'broadcast_review') {
@@ -414,6 +440,9 @@ async function handleInbound(type, payload, ccid, state) {
       } else { await cmd(ccid,'hangup',{}); }
     } else if (step === 'record_prompt') {
       await startIvrRecording(ccid,'recording_voicemail',caller);
+    } else if (step === 'ann_review_play') {
+      await cmd(ccid,'playback_start',{audio_url:state.recordingUrl,
+        client_state:enc({...state,step:'ann_review_menu'})});
     } else if (step === 'record_broadcast_prompt') {
       await startIvrRecording(ccid,'recording_announcement',caller);
     } else if (step === 'playback_before_review') {
@@ -445,6 +474,13 @@ async function handleInbound(type, payload, ccid, state) {
         await cmd(ccid,'speak',{payload:'That was the last broadcast. Goodbye.',voice:'female',language:'en-US',
           client_state:enc({mode:'inbound_ivr',step:'goodbye',callerPhone:caller})});
       }
+    } else if (step === 'ann_review_menu') {
+      await cmd(ccid,'gather_using_speak',{
+        payload:'Press 1 to keep your announcement. Press 2 to record it again. Press 3 to listen again.',
+        voice:'female',language:'en-US',minimum_digits:1,maximum_digits:1,
+        valid_digits:'123',inter_digit_timeout_secs:10,timeout_millis:10000,
+        client_state:enc({...state,step:'ann_review_choice'}),
+      });
     } else if (step === 'reviewing_broadcast') {
       await cmd(ccid,'gather_using_speak',{
         payload:'Press 1 to approve and send to everyone. Press 2 to record again.',
@@ -472,8 +508,9 @@ async function handleInbound(type, payload, ccid, state) {
       notifyAdmin(voicemailAlertText('announcement',caller,vm.name)).catch(()=>{});
       emailVoicemail(vm);
       saveRecordingAsAudio(vm).catch(e=>console.error('[ANN] copy failed:',e.message)); // keep our own copy (Telnyx links expire)
-      await cmd(ccid,'speak',{payload:'Thank you. Your announcement was saved. Goodbye.',voice:'female',language:'en-US',
-        client_state:enc({mode:'inbound_ivr',step:'record_saved',callerPhone:caller})});
+      // Let the caller review: play it back, then offer keep / re-record / listen again
+      await cmd(ccid,'speak',{payload:'Your announcement was recorded. Here it is.',voice:'female',language:'en-US',
+        client_state:enc({mode:'inbound_ivr',step:'ann_review_play',callerPhone:caller,vmId:vm.id,recordingUrl:url})});
     } else if (state.step === 'recording_broadcast') {
       await cmd(ccid,'speak',{payload:'Recording complete. Here is your message.',voice:'female',language:'en-US',
         client_state:enc({mode:'inbound_ivr',step:'playback_before_review',callerPhone:caller,recordingUrl:url})});
@@ -1436,9 +1473,6 @@ app.post('/api/audio/:id/mark-broadcast',(req,res)=>{
 app.get('/api/data',(req,res)=>res.json({contacts:DATA.contacts.length,
   audioLib:DATA.audioLib.map(a=>({id:a.id,name:a.name,publicUrl:a.publicUrl,isBroadcast:a.isBroadcast,isGreeting:a.isGreeting,isLine2:a.isLine2})),
   ivrSettings:{...DATA.ivrSettings,broadcastPin:'****'},broadcasts:DATA.broadcasts,voicemails:DATA.voicemails,scheduled:DATA.scheduled}));
-
-// Claude connector: lets Claude apps send texts through this Telnyx number (see mcp-sms.js)
-require('./mcp-sms')(app,{apiKey:TELNYX_API_KEY,from:TELNYX_FROM,normalizePhone});
 
 const PORT=process.env.PORT||3000;
 app.listen(PORT,()=>{
