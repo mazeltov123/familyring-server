@@ -475,7 +475,7 @@ async function handleInbound(type, payload, ccid, state) {
       }
     } else if (step === 'ann_review_menu') {
       await cmd(ccid,'gather_using_speak',{
-        payload:`Press 1 to keep your ${state.kind==='voicemail'?'message':'announcement'}. Press 2 to record it again. Press 3 to listen again.`,
+        payload:`Press 1 to approve and save your ${state.kind==='voicemail'?'message':'announcement'}. Press 2 to record it again. Press 3 to replay it.`,
         voice:'female',language:'en-US',minimum_digits:1,maximum_digits:1,
         valid_digits:'123',inter_digit_timeout_secs:10,timeout_millis:10000,
         client_state:enc({...state,step:'ann_review_choice'}),
