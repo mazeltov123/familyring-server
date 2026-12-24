@@ -299,6 +299,7 @@ async function handleLiveAlertCall(type, ccid, state) {
   }
 }
 
+const RECORDING_BUFFER = new Map();
 async function handleInbound(type, payload, ccid, state) {
   const caller  = state.callerPhone || payload?.from || 'Unknown';
   const greeting = getAudio(DATA.ivrSettings.greetingId);
@@ -491,7 +492,29 @@ async function handleInbound(type, payload, ccid, state) {
 
   } else if (type === 'call.recording.saved') {
     const url = payload?.recording_urls?.mp3 || payload?.public_recording_urls?.mp3 || '';
-    console.log(`[IVR] Recording saved: ${url} step: ${state.step}`);
+    console.log(`[IVR] Recording saved: ${url} step: ${state.step} started=${payload?.recording_started_at||'?'} ended=${payload?.recording_ended_at||'?'}`);
+    // A call can produce 2 recordings of the same caller (one begins earlier and also captures our own
+    // greeting).  Collect everything that arrives for this call within ~1.5 s and keep ONLY the one that
+    // started last = the clean recording that begins after the beep.
+    if (state.step === 'recording_voicemail' || state.step === 'recording_announcement') {
+      const key = ccid;
+      const startedAt = Date.parse(payload?.recording_started_at || '') || Date.now();
+      let slot = RECORDING_BUFFER.get(key);
+      if (!slot) {
+        slot = { items: [] };
+        RECORDING_BUFFER.set(key, slot);
+        slot.timer = setTimeout(() => {
+          RECORDING_BUFFER.delete(key);
+          slot.items.sort((a, b) => b.startedAt - a.startedAt);
+          const keep = slot.items[0];
+          if (slot.items.length > 1) console.log(`[IVR] ${slot.items.length} recordings for one call — keeping only the latest-starting one`);
+          handleInbound('call.recording.saved.final', keep.payload, ccid, keep.state).catch(e => console.error('Recording handler error:', e.message));
+        }, 1500);
+      }
+      slot.items.push({ startedAt, payload, state });
+    }
+  } else if (type === 'call.recording.saved.final') {
+    const url = payload?.recording_urls?.mp3 || payload?.public_recording_urls?.mp3 || '';
     if (state.step === 'recording_voicemail') {
       const vm0 = {id:uid(),from:caller,name:matchName(caller),recordingUrl:url,date:new Date().toISOString()};
       DATA.voicemails.push(vm0);
