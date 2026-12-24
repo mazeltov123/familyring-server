@@ -515,8 +515,21 @@ async function handleInbound(type, payload, ccid, state) {
     }
   } else if (type === 'call.recording.saved.final') {
     const url = payload?.recording_urls?.mp3 || payload?.public_recording_urls?.mp3 || '';
+    // Second safety net: the same caller's recording that ENDS at the same moment as one we already saved
+    // (within 8 s) is the same conversation recorded twice -> keep only the one that started later.
+    const recStart = Date.parse(payload?.recording_started_at || '') || Date.now();
+    const recEnd   = Date.parse(payload?.recording_ended_at   || '') || Date.now();
+    const twin = DATA.voicemails.find(v => v.from === caller && v.recEnd && Math.abs(v.recEnd - recEnd) < 8000);
+    if (twin) {
+      if (twin.recStart >= recStart) { console.log(`[IVR] duplicate recording from ${caller} ignored (an equal/later-starting copy is already saved)`); return; }
+      console.log(`[IVR] replacing earlier-starting duplicate ${twin.id} from ${caller}`);
+      twin.discarded = true;
+      if (twin.audioId) DATA.audioLib = DATA.audioLib.filter(a => a.id !== twin.audioId);
+      DATA.voicemails = DATA.voicemails.filter(v => v.id !== twin.id);
+    }
+    const _recMeta = { recStart, recEnd, ccid };
     if (state.step === 'recording_voicemail') {
-      const vm0 = {id:uid(),from:caller,name:matchName(caller),recordingUrl:url,date:new Date().toISOString()};
+      const vm0 = {id:uid(),from:caller,name:matchName(caller),recordingUrl:url,date:new Date().toISOString(),..._recMeta};
       DATA.voicemails.push(vm0);
       saveData();
       notifyAdmin(voicemailAlertText('voicemail',caller,matchName(caller))).catch(()=>{});
@@ -524,7 +537,7 @@ async function handleInbound(type, payload, ccid, state) {
       await cmd(ccid,'speak',{payload:'Your message was recorded. Here it is.',voice:'female',language:'en-US',
         client_state:enc({mode:'inbound_ivr',step:'ann_review_play',callerPhone:caller,vmId:vm0.id,recordingUrl:url,kind:'voicemail'})});
     } else if (state.step === 'recording_announcement') {
-      const vm = {id:uid(),kind:'announcement',from:caller,name:matchName(caller),recordingUrl:url,date:new Date().toISOString()};
+      const vm = {id:uid(),kind:'announcement',from:caller,name:matchName(caller),recordingUrl:url,date:new Date().toISOString(),..._recMeta};
       DATA.voicemails.push(vm);
       saveData();
       notifyAdmin(voicemailAlertText('announcement',caller,vm.name)).catch(()=>{});
