@@ -1516,6 +1516,7 @@ app.listen(PORT,()=>{
   console.log(`🔑 API Key: ${TELNYX_API_KEY?'✅':'❌ MISSING'}`);
   console.log(`📱 From: ${TELNYX_FROM||'❌ MISSING'}`);
   console.log(`🔗 Conn ID: ${TELNYX_CONN_ID?'✅':'❌ MISSING'}`);
+  console.log('🧩 Build: duplicate-recording fix v2 (2026-12-23)');
   console.log(`🔐 PIN: ${DATA.ivrSettings.broadcastPin?'****':'NOT SET'}`);
   startScheduler();
 });
